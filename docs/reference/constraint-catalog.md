@@ -99,6 +99,8 @@ The objective applies per-segment marginal costs: `cost += marginal_cost_k * bse
 | `reserve_dynamic_req_{ni}_{t}` | RES-2b | Dynamic reserve requirement (per node with a requirement) |
 | `reserve_dynamic_held_{ni}_{t}` | RES-2b | Dynamic reserve held at node `ni` = the system's held share (`reserve_dynamic_share_s{k}_t{t}`) × its requirement |
 | `reserve_headroom_s{k}_t{t}` | RES-3 | Static + dynamic reserve of system `k` fit in the free capacity of its reservable generators and batteries (committed units in UC); in the master also of the reservable technologies and battery technologies built (RES-M1). Only for the systems and steps that require a reserve. In an economic dispatch a battery enters by its free power until a solution lacks the energy, and then by `bat_reserve` + `bat_reserve_cut` ([on demand](../formulation/operational-dispatch.md#stored-energy-behind-the-reserve-on-demand)) |
+| `bat_reserve_power_bi{bi}_b{b}_t{t}`, `bat_reserve_cut_bi{bi}_b{b}_t{t}` | RES-0a | Discharge a battery can add as reserve + its discharge <= its discharge power; charge it can cut <= its charge. In the master also per battery technology and site built (`bt_reserve_power_*`, `bt_reserve_cut_*`) |
+| `bat_reserve_energy_bi{bi}_b{b}_t{t}` | RES-0b | The energy the reserve takes for the node's `reserve_duration` <= the energy stored above the floor (`bt_reserve_energy_*` in the master) |
 
 A node without a dynamic requirement has no dynamic reserve variable and no row of it.
 
@@ -304,7 +306,7 @@ The days reuse the dispatch constraints above (generators and batteries with cap
 |---------------|--------|-------------|
 | `tech_cap_t{t}_n{n}_ts{ts}_y{y}_d{d}` | OP-1 | Technology output <= cumulative capacity `cap_tech_y{y}_t{t}_n{n}` (× availability for renewables) |
 | `tech_seg_cap_t{t}_n{n}_k{k}_ts{ts}_y{y}_d{d}` | OP-1b | Technology with a `fuel_cost_curve`: segment `k` <= `fraction_k` × cumulative capacity (× availability); the segments sum to the output (`tech_seg_sum_t{t}_n{n}_ts{ts}_y{y}_d{d}`) and are charged their marginal costs instead of `fuel_cost` |
-| `bt_pow_cap_*`, `bt_soc_cap_*` | OP-2a | Battery-technology power (charge + discharge <= power built × availability, one converter) and energy limits; BAT-9 ramp limits on the power built (`bt_charge_bt{bt}_n{n}_ramp_{up,down}_t{t}_y{y}_d{d}`, likewise `bt_discharge_*`) |
+| `bt_pow_cap_*`, `bt_soc_cap_*`, `bt_soc_min_*` | OP-2a | Battery-technology power (charge + discharge <= power built × availability, one converter) and energy limits, the minimum state of charge included; BAT-9 ramp limits on the power built (`bt_charge_bt{bt}_n{n}_ramp_{up,down}_t{t}_y{y}_d{d}`, likewise `bt_discharge_*`) |
 | `bt_soc_dyn_*`, `bt_soc_cyc_*`, `bt_soc_link_*` | OP-2b | Battery-technology SOC: dynamics (`× Δt`), cyclic; in a linked TSAM period the end is the start plus the period's change (`bt_soc_delta_*`) |
 | `bt_soc_zero_*`, `bt_dis_zero_*`, `bt_ch_zero_*` | OP-2c | Battery technology fixed to 0 where its efficiency is 0 |
 | `lol_sec_ub_{sector}_y{y}_d{d}_n{n}_t{t}` | OP-5 | Sectoral LOL <= sector demand at the bus |
@@ -355,7 +357,9 @@ After each master solve the rows are grouped into these families for the binding
 | `retirement_cascade` | Retirement cascade | `cascade_gen*`, `cascade_bat*` | RET-2 | build_limit | $/MW |
 | `tech_capacity` | Technology capacity (hourly) | `tech_cap*`, `tech_seg_cap*` | OP-1, OP-1b | operation | $/MW |
 | `storage_power` | Storage power (hourly) | `bt_pow_cap*` | OP-2a | operation | $/MW |
-| `storage_energy` | Storage energy (hourly) | `bt_soc_cap*` | OP-2a | operation | $/MWh |
+| `storage_energy` | Storage energy (hourly) | `bt_soc_cap*`, `bt_soc_min*` | OP-2a | operation | $/MWh |
+| `storage_reserve_power` | Storage power behind the reserve | `bat_reserve_power*`, `bat_reserve_cut*`, `bt_reserve_power*`, `bt_reserve_cut*` | RES-0a | operation | $/MW |
+| `storage_reserve_energy` | Stored energy behind the reserve | `bat_reserve_energy*`, `bt_reserve_energy*` | RES-0b | operation | $/MWh |
 | `load_shed_limit` | Load shed at most the demand | `max_load_shed*` | PB-1b | operation | $/MW |
 | `reserve_headroom` | Reserve headroom | `reserve_headroom*` | RES-3 | operation | $/MW |
 | `reserve_static` | Static reserve requirement | `reserve_static*` | RES-1 | operation | $/MW |
@@ -390,7 +394,7 @@ After each master solve the rows are grouped into these families for the binding
 | `reserve_share` | Reserve held per node | `reserve_static_held*`, `reserve_dynamic_held*` | RES-1, RES-2b | structural | $/MW |
 | `kvl` | Kirchhoff's voltage law | `kvl*` | DC-2 | structural | $/unit |
 | `flow_zero` | Branch flow fixed to 0 | `flow_zero*` | DC-2z | structural | $/MW |
-| `reservoir_dynamics` | Reservoir water balance | `res_dynamics*` | HYD-1 | structural | $/MWh |
+| `reservoir_dynamics` | Reservoir water balance | `res_dynamics*`, `res_cyclic*` | HYD-1, HYD-3 | structural | $/MWh |
 | `fuel_tank_balance` | Fuel tank balance | `hr_storage_balance*` | PE-4 | structural | $/unit |
 | `power_balance` | Power balance | `balance*`, `kcl*` | PB-1, DC-1 | structural | $/MWh |
 | `line_losses` | Line losses | `loss_secant*` | LOSS-1 | structural | $/MW |

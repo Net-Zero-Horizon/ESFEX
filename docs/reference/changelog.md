@@ -35,6 +35,15 @@ Per-release notes are also published on the
   before (205 work units instead of 211, and 8 s for the two days). A round of the retirement by net present
   value starts with the limits of the plan before it. See
   [Line limits of the master, on demand](../formulation/dc-power-flow.md#line-limits-of-the-master-on-demand).
+- **The solved plan is read from the solver once.** The report of binding
+  constraints asked the solver for the name, the dual and the value of one
+  row after another, and the investment results and the plan's operation
+  each read their variables again. The values are now read in one call and
+  shared by the three, and the rows are read together for each kind of
+  constraint. In a 26-year plan of a 136-node case with 3.9 million rows,
+  solved with HiGHS, the report takes 5.7 s instead of 26.7, the investment
+  results 0.5 s instead of 2.8 and the operation 0.3 s instead of 1.7, with
+  the same numbers.
 - **A dispatch window does less work around its solve.** The share of each
   variable in the window's committed steps was computed for the operating
   budget and again for the results, and the operating budget and the growth
@@ -323,6 +332,15 @@ Per-release notes are also published on the
   hydro is declared reservable, and the model gives it reserve where it has
   a reservoir. No result changes: a variable renewable holds no reserve
   whatever its file says. A project keeps the values of its file.
+
+### Fixed
+
+- **Storage and reservoir rows without a family in the report of binding
+  constraints.** The rows of the batteries' reserve, the minimum state of
+  charge of a battery technology and the daily balance of a reservoir
+  showed under their raw name, without a description and in "$/unit". They
+  now have their family, their code and their unit. See
+  [Families in the binding report](constraint-catalog.md#families-in-the-binding-report).
 
 ## [0.5.0] — 2026-12-27
 

@@ -46,7 +46,7 @@ class FakeJulia:
 
 
 class FakeESFEX:
-    def extract_master_solution(self, *args):
+    def extract_master_solution(self, *args, **kwargs):
         return None
 
     def log_solution_summary(self, *args):

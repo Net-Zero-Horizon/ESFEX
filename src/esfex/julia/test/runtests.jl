@@ -2466,6 +2466,36 @@ import Clarabel
             @test ESFEX.name_year("tech_cap_t1_n1_ts5_y12_d3") == 12
             @test ESFEX.name_year("tech_inv_y3_t1[2]") == 3
             @test ESFEX.name_year("reserve_static_1_1") == 0
+            @test ESFEX.name_year("a_yield_y7") == 7
+            @test ESFEX.name_year("a_y12b_d3") == 0
+
+            # A plan with reserve, storage and a reservoir: every row of its
+            # own is of a family of the catalogue, and what a caller reads
+            # once gives what each function reads for itself
+            winp = ESFEX.workload_plan_input()
+            wm, wv, _ = create_master_problem(winp; use_representative_days = true)
+            ESFEX.set_silent(wm)
+            ESFEX.optimize_master!(wm)
+            wd = master_diagnostics(wm, wv, winp)
+            @test isempty(unique(r.family for r in wd.binding
+                                 if r.kind == "other" || r.family == "unnamed"))
+            @test issubset(["storage_reserve_power", "storage_reserve_energy", "storage_energy",
+                            "reservoir_dynamics"], [r.family for r in wd.binding])
+            once = ESFEX.SolvedValues(wm)
+            same(a, b) = all(isequal(getfield(a, f), getfield(b, f)) for f in fieldnames(typeof(a)))
+            @test same(wd, master_diagnostics(wm, wv, winp; solution = once))
+            @test isequal(ESFEX.extract_master_operation(wm, winp),
+                          ESFEX.extract_master_operation(wm, winp; solution = once))
+            sol(; kw...) = ESFEX.extract_master_solution(wm, wv, winp; kw...)
+            @test all(isequal(getfield(sol(), f), getfield(sol(; solution = once), f))
+                      for f in fieldnames(ESFEX.MasterProblemResult))
+
+            # The numbers of the rows of a kind, read together
+            for (F, S) in ESFEX.JuMP.list_of_constraint_types(wm)
+                rows = ESFEX.JuMP.all_constraints(wm, F, S)
+                ds, at = ESFEX._row_solution(ESFEX.JuMP.backend(wm), [ESFEX.JuMP.index(c) for c in rows])
+                @test ds == ESFEX.JuMP.dual.(rows) && at == ESFEX.JuMP.value.(rows)
+            end
         end
 
         @testset "master: conditioning and capacity noise (round 36)" begin

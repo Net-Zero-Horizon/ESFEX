@@ -33,12 +33,24 @@ function SolvedValues(model::Model)
     return SolvedValues(model, _by_index(indices, _primal_values(model, solver, indices)))
 end
 
-# The values of the variables `indices`. Gurobi.jl asks Gurobi for them one by
-# one, 12 ms for the 45,000 variables of a dispatch window; Gurobi gives them
-# all in one call, and that read takes 4 ms
+# Gurobi.jl asks Gurobi for the numbers of variables and rows one by one: 12 ms
+# for the 45,000 variables of a dispatch window, and 8 s for the duals and
+# values of the 3.9 million rows of a plan. Gurobi gives a whole attribute in
+# one call; the functions below read it where the solver is Gurobi itself,
+# with no bridges over it
+_is_gurobi(solver) = solver isa MOI.Utilities.CachingOptimizer &&
+    nameof(parentmodule(typeof(solver.optimizer))) == :Gurobi
+
+# `n` numbers of an attribute; `nothing` if Gurobi does not give them
+function _gurobi_numbers(solver, attribute::String, n::Int)
+    read = Vector{Float64}(undef, n)
+    status = parentmodule(typeof(solver)).GRBgetdblattrarray(solver, attribute, 0, n, read)
+    return status == 0 ? read : nothing
+end
+
+# The values of the variables `indices`
 function _primal_values(model::Model, solver, indices::Vector{MOI.VariableIndex})
-    if solver isa MOI.Utilities.CachingOptimizer && primal_status(model) == MOI.FEASIBLE_POINT &&
-       nameof(parentmodule(typeof(solver.optimizer))) == :Gurobi     # itself, with no bridges over it
+    if _is_gurobi(solver) && primal_status(model) == MOI.FEASIBLE_POINT
         read = Base.invokelatest(_gurobi_values, solver.optimizer,
                                  [optimizer_index(VariableRef(model, i)) for i in indices])
         read === nothing || return read
@@ -46,12 +58,10 @@ function _primal_values(model::Model, solver, indices::Vector{MOI.VariableIndex}
     return convert(Vector{Float64}, MOI.get(solver, MOI.VariablePrimal(), indices))
 end
 
-# `nothing` if Gurobi does not give them
 function _gurobi_values(solver, columns::Vector{MOI.VariableIndex})
-    gurobi = parentmodule(typeof(solver))
-    read = Vector{Float64}(undef, MOI.get(solver, MOI.NumberOfVariables()))
-    gurobi.GRBgetdblattrarray(solver, "X", 0, length(read), read) == 0 || return nothing
-    return _in_order(read, gurobi.c_column, solver, columns)
+    read = _gurobi_numbers(solver, "X", MOI.get(solver, MOI.NumberOfVariables()))
+    read === nothing && return nothing
+    return _in_order(read, parentmodule(typeof(solver)).c_column, solver, columns)
 end
 
 _in_order(read::Vector{Float64}, column::F, solver::S, columns) where {F, S} =
@@ -137,4 +147,54 @@ function row_duals(rows::AbstractVector)
 end
 
 _row_duals(solver, indices::Vector{<:MOI.ConstraintIndex}) =
-    convert(Vector{Float64}, MOI.get(solver, MOI.ConstraintDual(), indices))
+    _row_solution(solver, indices; values = false)[1]
+
+const LinearRow = MOI.ConstraintIndex{MOI.ScalarAffineFunction{Float64}}
+
+"""
+    _row_solution(solver, indices; duals = true, values = true) -> (duals, values)
+
+The dual of each of the rows `indices` (of one function and set) and the
+value of its function in the solved model `solver` holds; an empty vector for
+the one not asked for.
+"""
+function _row_solution(solver, indices::Vector{<:MOI.ConstraintIndex};
+                       duals::Bool = true, values::Bool = true)
+    if _is_gurobi(solver) && eltype(indices) <: LinearRow &&
+       (!duals || MOI.get(solver, MOI.DualStatus()) == MOI.FEASIBLE_POINT) &&
+       (!values || MOI.get(solver, MOI.PrimalStatus()) == MOI.FEASIBLE_POINT)
+        read = Base.invokelatest(_gurobi_row_solution, solver, indices, duals, values)
+        read === nothing || return read
+    end
+    all_of(attr) = convert(Vector{Float64}, MOI.get(solver, attr, indices))
+    return (duals ? all_of(MOI.ConstraintDual()) : Float64[],
+            values ? all_of(MOI.ConstraintPrimal()) : Float64[])
+end
+
+# `nothing` if Gurobi does not give the numbers, or if Gurobi.jl no longer
+# keeps a row's place as it does
+function _gurobi_row_solution(solver, indices, duals::Bool, values::Bool)
+    optimizer = solver.optimizer
+    gurobi = parentmodule(typeof(optimizer))
+    isdefined(gurobi, :_info) && isdefined(gurobi, :_ConstraintInfo) &&
+        hasfield(gurobi._ConstraintInfo, :row) || return nothing
+    n = Ref{Cint}()
+    gurobi.GRBgetintattr(optimizer, "NumConstrs", n) == 0 || return nothing
+    numbers = [_gurobi_numbers(optimizer, a, Int(n[])) for a in
+               (duals ? values ? ("Pi", "RHS", "Slack") : ("Pi",) : ("RHS", "Slack"))]
+    any(isnothing, numbers) && return nothing
+    row = _row_places(gurobi._info, optimizer, solver.model_to_optimizer_map, indices)
+    dual, value = Float64[], Float64[]
+    if duals
+        # The duals of a maximisation have the other sign in MathOptInterface
+        sign = MOI.get(solver, MOI.ObjectiveSense()) == MOI.MIN_SENSE ? 1.0 : -1.0
+        dual = sign .* numbers[1][row]
+    end
+    if values
+        value = numbers[end - 1][row] .- numbers[end][row]
+    end
+    return dual, value
+end
+
+_row_places(info::F, optimizer::S, place, indices) where {F, S} =
+    Int[info(optimizer, place[c]).row for c in indices]

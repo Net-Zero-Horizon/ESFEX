@@ -1438,6 +1438,16 @@ class TransmissionDCAdapter:
 
 
 
+def _solved_values(self):
+    """The Julia ``SolvedValues`` of an adapter's solved model, read from the
+    solver once per solve (kept in ``_solution``, which a solve empties);
+    None without a solution."""
+    if self._solution is None:
+        self._solution = jl_once(
+            get_julia(), "m -> ESFEX.has_values(m) ? ESFEX.SolvedValues(m) : nothing")(self._jl_model)
+    return self._solution
+
+
 class PowerSystemAdapter:
     """
     Python adapter for the Julia PowerSystem optimization model.
@@ -1450,6 +1460,7 @@ class PowerSystemAdapter:
     # ((steps, primary energy), CommittedSteps) and SolvedValues
     _committed: Optional[Tuple[Tuple, Any]] = None
     _solution: Any = None
+    _solved_values = _solved_values
 
     def __init__(
         self,
@@ -2770,14 +2781,6 @@ class PowerSystemAdapter:
                 pe_temporal=getattr(primary_energy, "_jl_temporal", None)))
         return self._committed[1]
 
-    def _solved_values(self):
-        """The Julia ``SolvedValues`` of the solved model, read from the
-        solver once per solve; None without a solution."""
-        if self._solution is None:
-            self._solution = jl_once(
-                get_julia(), "m -> has_values(m) ? ESFEX.SolvedValues(m) : nothing")(self._jl_model)
-        return self._solution
-
     def add_operating_budget(self, budget: float, keep_steps: Optional[int] = None,
                              primary_energy: Optional["PrimaryEnergyAdapter"] = None,
                              penalty: Optional[float] = None) -> None:
@@ -3087,6 +3090,10 @@ class MasterProblemAdapter:
 
     Handles capacity expansion decisions across the planning horizon.
     """
+
+    # SolvedValues of the model as last solved, once asked for
+    _solution: Any = None
+    _solved_values = _solved_values
 
     def __init__(
         self,
@@ -4007,6 +4014,7 @@ class MasterProblemAdapter:
             self.solve_monolithic_instead(unsupported)
 
         self._jl_input = self._with_npv_retirements(self._create_input())
+        self._solution = None
         jl = get_julia()
 
         if self.solver_method == "benders":
@@ -4243,7 +4251,8 @@ class MasterProblemAdapter:
         if self.solver_method == "benders":
             return self._benders_solution
         return get_esfex_module().extract_master_solution(
-            self._jl_model, self._jl_vars, self._jl_input, unit_operation=True)
+            self._jl_model, self._jl_vars, self._jl_input, unit_operation=True,
+            solution=self._solved_values())
 
     def _unit_npvs(self, result: Any) -> List[Dict[str, Any]]:
         """NPV ($) of each existing unit in the solved plan *result*
@@ -4275,7 +4284,7 @@ class MasterProblemAdapter:
         return out
 
     # The solved model the NPV iteration falls back on when a re-solve fails
-    _SOLVED_STATE = ("_jl_model", "_jl_vars", "_jl_input", "_jl_scenarios",
+    _SOLVED_STATE = ("_jl_model", "_solution", "_jl_vars", "_jl_input", "_jl_scenarios",
                      "_benders_result", "_benders_solution", "solver_method")
 
     def _solve_npv_retirement(self, status: int) -> int:
@@ -4407,6 +4416,7 @@ class MasterProblemAdapter:
         jl = get_julia()
         # Line losses of this solve (none under Benders)
         self.loss_totals = None
+        self._solution = None
 
         if self.solver_method == "benders":
             return self._solve_benders()
@@ -4456,7 +4466,8 @@ class MasterProblemAdapter:
             # debug level (the run log, or -v)
             try:
                 jl_result = ESFEX.extract_master_solution(
-                    self._jl_model, self._jl_vars, self._jl_input)
+                    self._jl_model, self._jl_vars, self._jl_input,
+                    solution=self._solved_values())
                 logger.debug(str(ESFEX.log_solution_summary(jl_result, self._jl_input)))
             except Exception as e:
                 logger.warning(f"log_solution_summary skipped: {e}")
@@ -4511,7 +4522,8 @@ class MasterProblemAdapter:
             if not bool(ESFEX.JuMP.has_values(self._jl_model)):
                 return None
             diag = ESFEX.master_diagnostics(
-                self._jl_model, self._jl_vars, self._jl_input, top_n=top_n)
+                self._jl_model, self._jl_vars, self._jl_input, top_n=top_n,
+                solution=self._solved_values())
             return from_julia(diag, self.years)
         except Exception as e:  # diagnosis only: never fail the run
             logger.warning(f"Master diagnostics skipped: {e}")
@@ -4529,7 +4541,8 @@ class MasterProblemAdapter:
         ESFEX = get_esfex_module()
         if not bool(ESFEX.JuMP.has_values(self._jl_model)):
             return None
-        ops = ESFEX.extract_master_operation(self._jl_model, self._jl_input)
+        ops = ESFEX.extract_master_operation(self._jl_model, self._jl_input,
+                                             solution=self._solved_values())
         if len(ops) == 0:
             return None
         inp = self._jl_input
@@ -4624,7 +4637,8 @@ class MasterProblemAdapter:
         jl_result = ESFEX.extract_master_solution(
             self._jl_model,
             self._jl_vars,
-            self._jl_input
+            self._jl_input,
+            solution=self._solved_values(),
         )
 
         # Convert Julia result to Python dictionary

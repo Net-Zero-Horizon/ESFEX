@@ -6504,9 +6504,10 @@ function congested_branches(input::MasterProblemInput; custom_constraints = noth
 end
 
 """
-    extract_master_solution(model, vars, input; unit_operation=false)
+    extract_master_solution(model, vars, input; unit_operation=false, solution=nothing)
 
-Extract solution values from solved Master Problem. With
+Extract solution values from solved Master Problem. `solution` is the
+[`SolvedValues`](@ref) of the model when the caller has read it already. With
 `unit_operation = true` the result also holds each existing unit's
 generation and costs (`extract_unit_operation`), for `calculate_unit_npv`.
 """
@@ -6514,8 +6515,11 @@ function extract_master_solution(
     model::Model,
     vars::MasterProblemVariables,
     input::MasterProblemInput;
-    unit_operation::Bool = false
+    unit_operation::Bool = false,
+    solution = nothing
 )::MasterProblemResult
+    # Every variable's value, read from the solver once
+    val = solution === nothing ? SolvedValues(model) : solution
     num_years = length(input.years)
     n_buses = input.network.num_buses
     b2n = input.network.bus_to_node
@@ -6708,7 +6712,7 @@ function extract_master_solution(
 
     # Achieved RE share per year and system
     re_by_year, re_by_system = master_re_shares(input,
-        master_re_energy(model, vars, input))
+        master_re_energy(model, vars, input; val = val))
 
     # Extract reservoir investment
     res_inv = Dict{Int, Dict{Int, Vector{Float64}}}()
@@ -6762,7 +6766,7 @@ function extract_master_solution(
     # subproblems' costs.
     for (y_idx, costs) in vars.operational_costs
         1 <= y_idx <= num_years || continue
-        total_op_by_year[y_idx] = sum(value(c) for c in costs; init = 0.0)
+        total_op_by_year[y_idx] = sum(val(c) for c in costs; init = 0.0)
     end
 
     return MasterProblemResult(
@@ -6793,9 +6797,9 @@ function extract_master_solution(
         sort!([(y, life, a) for ((y, life), a) in streams]),
         master_re_demand_shares(vars, input),
         total_inv_before,
-        Dict{Int, Float64}(y => value(cost) * BUDGET_ROW_UNIT
+        Dict{Int, Float64}(y => val(cost) * BUDGET_ROW_UNIT
             for (y, cost) in get(model.ext, :budget_cost, Dict{Int, AffExpr}())),
-        Dict{Int, Float64}(y => value(cost) * BUDGET_ROW_UNIT
+        Dict{Int, Float64}(y => val(cost) * BUDGET_ROW_UNIT
             for (y, cost) in get(model.ext, :budget_investment, Dict{Int, AffExpr}()))
     )
 end
@@ -6828,7 +6832,7 @@ annuity_costs(result::MasterProblemResult, num_years::Int) =
                                                        zeros(num_years)
 
 """
-    master_re_energy(model, vars, input) -> Dict{Tuple{Int,Int}, Tuple{Float64, Float64}}
+    master_re_energy(model, vars, input; val = value) -> Dict{Tuple{Int,Int}, Tuple{Float64, Float64}}
 
 Renewable and total generation (MWh/year) per (system, year) in the solved
 master, from its representative days (`model.ext[:master_re]`, kept by
@@ -6838,7 +6842,7 @@ year counts its ratio `re_energy_ratio` over a unit generation: the Benders
 master's variable, 0 in a master built without them.
 """
 function master_re_energy(model::Model, vars::MasterProblemVariables,
-                          input::MasterProblemInput)
+                          input::MasterProblemInput; val = value)
     out = Dict{Tuple{Int,Int}, Tuple{Float64, Float64}}()
     record = get(model.ext, :master_re, nothing)
     if record === nothing || isempty(record)
@@ -6851,7 +6855,7 @@ function master_re_energy(model::Model, vars::MasterProblemVariables,
     for ((k, s, y), (energy, generation, _)) in record
         p = k == 0 || scenarios === nothing ? 1.0 : scenarios[k].probability
         e0, g0 = get(out, (s, y), (0.0, 0.0))
-        out[(s, y)] = (e0 + p * value(energy), g0 + p * value(generation))
+        out[(s, y)] = (e0 + p * val(energy), g0 + p * val(generation))
     end
     return out
 end
@@ -7197,7 +7201,7 @@ function record_master_day!(model::Model, scenario_idx::Int, year_idx::Int,
 end
 
 """
-    extract_master_operation(model, input) -> Vector
+    extract_master_operation(model, input; solution = nothing) -> Vector
 
 The solved master's operation on the days it models (`record_master_day!`),
 per scenario (0 = deterministic) and year: one `NamedTuple` each, in the
@@ -7223,15 +7227,16 @@ Nodes are the master network's (`bus_to_node`): a value on several buses of
 a node is their sum. Empty when the model has no recorded day or no values
 (Benders' master has none: its days are subproblems).
 """
-function extract_master_operation(model::Model, input::MasterProblemInput)
+function extract_master_operation(model::Model, input::MasterProblemInput; solution = nothing)
     days = get(model.ext, :master_days, Any[])
     (isempty(days) || !has_values(model)) && return Any[]
+    val = solution === nothing ? SolvedValues(model) : solution
     groups = Dict{Tuple{Int,Int}, Vector{Any}}()
     order = Tuple{Int,Int}[]
     for d in days
         key = (d.scenario_idx, d.year_idx)
         haskey(groups, key) || (groups[key] = Any[]; push!(order, key))
-        push!(groups[key], master_day_operation(d))
+        push!(groups[key], master_day_operation(d, val))
     end
     out = Any[]
     for key in order
@@ -7280,12 +7285,12 @@ function extract_master_operation(model::Model, input::MasterProblemInput)
 end
 
 """
-    master_day_operation(d) -> NamedTuple
+    master_day_operation(d, val) -> NamedTuple
 
 One recorded day's (`record_master_day!`) solved operation, per unit and
 node `[node × step]` (see `extract_master_operation`).
 """
-function master_day_operation(d)
+function master_day_operation(d, val)
     input = d.input
     ps = d.ps_vars
     H = d.hours
@@ -7302,7 +7307,7 @@ function master_day_operation(d)
         for ((u, b, t), v) in A.data
             t <= H || continue
             m = get!(() -> zeros(nn, H), res, u)
-            m[node[b], t] += value(v)
+            m[node[b], t] += val(v)
         end
         return res
     end
@@ -7317,12 +7322,12 @@ function master_day_operation(d)
     curtailment = zeros(nn, H)
     if ps.curtailment !== nothing
         for ((n, t), v) in ps.curtailment.data
-            curtailment[n, t] += value(v)
+            curtailment[n, t] += val(v)
         end
     end
     loss_load = zeros(nn, H)
     for b in 1:nb, t in 1:H
-        loss_load[node[b], t] += value(ps.load_shed[b, t])
+        loss_load[node[b], t] += val(ps.load_shed[b, t])
     end
     demand = zeros(nn, H)
     if d.demand !== nothing
@@ -7337,7 +7342,7 @@ function master_day_operation(d)
         for i in 1:size(v, 1)
             sites = v.sites[i]
             isempty(sites) && continue
-            x = value.(v.x[i])
+            x = val.(v.x[i])
             m = zeros(nn, H)
             for b in 1:nb
                 s = sites.site_of_bus[b]
@@ -7368,7 +7373,7 @@ function master_day_operation(d)
                 is_variable_renewable(tech, 1) || continue
                 out_m = get(technology_generation, tc, nothing)
                 for b in 1:nb
-                    cap = value(c.tech_cap(tc, b))
+                    cap = val(c.tech_cap(tc, b))
                     cap > 0 || continue
                     for t in 1:H
                         curtailment[node[b], t] +=
