@@ -6,9 +6,9 @@ energy it stores (`BackedReserve`). The energy takes two variables and three
 rows per battery, bus and step, a third of the rows of a dispatch window of a
 136-node network, and holds the reserve back in few steps. An economic
 dispatch window is built counting the power alone and solved; the solution is
-checked against the energy and, if it leaves a reserve row short, the
-variables and rows of every battery go into the model, which is solved once
-more (`optimize_on_demand!`).
+checked against the energy, and the variables and rows of the batteries of
+each reserve row it leaves short go into the model, which is solved again,
+until none is short (`optimize_on_demand!`).
 
 Unit commitment and the master have every row from the start, as a second
 solve costs more than the rows left out save: three windows of unit commitment
@@ -119,54 +119,66 @@ function reserve_short(w::WaitingReserve, solved)
 end
 
 """
-    rows_short_of_energy(reserves, solved) -> (Int, Float64)
+    rows_short_of_energy(reserves, solved) -> (Vector{Int}, Float64)
 
-How many of the reserve rows that wait need more than their batteries can hold
-with the energy they store in the solution `solved` (`SolvedValues`), and the
-largest shortfall (MW).
+Which of the reserve rows that wait (their places in `reserves.waiting`) need
+more than their batteries can hold with the energy they store in the solution
+`solved` (`SolvedValues`), and the largest shortfall (MW).
 """
 function rows_short_of_energy(reserves::BatteryReserves, solved)
-    rows, worst = 0, 0.0
-    for w in reserves.waiting
+    rows, worst = Int[], 0.0
+    for (k, w) in enumerate(reserves.waiting)
         short = reserve_short(w, solved)
         short > 0 || continue
-        rows += 1
+        push!(rows, k)
         worst = max(worst, short)
     end
     return rows, worst
 end
 
-"""
-    write_battery_reserves!(model, reserves)
+# What the name of a reserve row whose batteries are held within their energy
+# adds to that of the row it was written for
+const STORED_ROW = "_stored"
 
-Count the batteries of every reserve row that waits within their stored
-energy: in each row, `r + c` takes the place of `power − discharge + charge`.
-None waits after it.
 """
-function write_battery_reserves!(model, reserves::BatteryReserves)
-    for w in reserves.waiting
-        change = AffExpr(0.0)       # of the row's left side
+    write_battery_reserves!(model, reserves, rows = eachindex(reserves.waiting))
+
+Hold the batteries of the waiting reserve rows `rows` within their stored
+energy: the variables and rows of each battery (`hold_reserve!`), and the
+reserve row again, with `r + c` in the place of `power − discharge + charge`
+(the row's name and `_stored`). These rows wait no more.
+
+The row that counts the power stays, although the new one is at least as
+tight: the model only gains rows and variables without a cost, so the basis
+of its last solution is still dual feasible and the solver's dual simplex goes
+on from it. A changed row takes that away: with the coefficients changed in
+place, and the energy of every step written, 16 of 100 windows of a 136-node
+network took from 6 to 335 s with Gurobi, and they take from 2.5 to 4.3 s.
+"""
+function write_battery_reserves!(model, reserves::BatteryReserves,
+                                 rows = collect(eachindex(reserves.waiting)))
+    for w in view(reserves.waiting, rows)
+        now = constraint_object(w.row)
+        stored = copy(now.func)
+        counted = Set{VariableRef}()
         for (u, share) in w.units
             r, c = hold_reserve!(model, u)
             k = w.sign * share
-            add_to_expression!(change, k, r)
-            add_to_expression!(change, k, c)
-            add_to_expression!(change, -k, u.power)
-            add_to_expression!(change, k, u.discharge)
-            add_to_expression!(change, -k, u.charge)
+            add_to_expression!(stored, k, r)
+            add_to_expression!(stored, k, c)
+            add_to_expression!(stored, -k, u.power)
+            add_to_expression!(stored, k, u.discharge)
+            add_to_expression!(stored, -k, u.charge)
+            for part in (u.power, u.discharge, u.charge)
+                part isa AffExpr && union!(counted, keys(part.terms))
+            end
         end
-        now = constraint_object(w.row).func.terms
-        for (v, d) in change.terms
-            a = get(now, v, 0.0)
-            new = a + d
-            # A term that leaves the row leaves no rounding behind
-            abs(new) <= 1e-12 * max(abs(a), abs(d)) && (new = 0.0)
-            set_normalized_coefficient(w.row, v, new)
-        end
-        change.constant == 0 ||
-            set_normalized_rhs(w.row, normalized_rhs(w.row) - change.constant)
+        # A term that leaves the row leaves no rounding behind
+        filter!(((v, a),) -> !(v in counted) ||
+                    abs(a) > 1e-12 * abs(get(now.func.terms, v, 0.0)), stored.terms)
+        @constraint(model, stored in now.set, base_name = name(w.row) * STORED_ROW)
     end
-    empty!(reserves.waiting)
+    deleteat!(reserves.waiting, rows)
     return
 end
 

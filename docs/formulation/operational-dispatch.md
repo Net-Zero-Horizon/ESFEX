@@ -624,11 +624,12 @@ with \(\bar{P}^{\text{dis}}_{b,n} \, o_{b,t}\) its discharge limit (degraded rat
 
 #### Stored energy behind the reserve, on demand
 
-RES-0a and RES-0b take two variables and three rows per battery, bus and step, and hold the reserve back in few steps. An economic dispatch window is built without them: in RES-3 and N1-1 a battery counts its free power, \(\bar{P}^{\text{dis}}_{b,n} \, o_{b,t} - p^{\text{dis}}_{b,n,t} + p^{\text{ch}}_{b,n,t}\). After each solve `optimize_on_demand!()` computes the most reserve every battery can hold in the solution within RES-0a and RES-0b, and finds the RES-3 and N1-1 rows that need more than that (by more than \(10^{-4}\) MW plus \(10^{-6}\) of what they count). If there is any, the model gets RES-0a and RES-0b for all its batteries and steps, \(\rho + \kappa\) take the place of the free power in its rows, and it is solved once more.
+RES-0a and RES-0b take two variables and three rows per battery, bus and step, and hold the reserve back in few steps. An economic dispatch window is built without them: in RES-3 and N1-1 a battery counts its free power, \(\bar{P}^{\text{dis}}_{b,n} \, o_{b,t} - p^{\text{dis}}_{b,n,t} + p^{\text{ch}}_{b,n,t}\). After each solve `optimize_on_demand!()` computes the most reserve every battery can hold in the solution within RES-0a and RES-0b, and finds the RES-3 and N1-1 rows that need more than that (by more than \(10^{-4}\) MW plus \(10^{-6}\) of what they count). For each of them the model gets RES-0a and RES-0b for the row's batteries and the row once more, named with `_stored` at its end, with \(\rho + \kappa\) in the place of the free power, and it is solved again, until no row is short. The first row stays: the model only gains rows and variables without a cost, so the solver's dual simplex goes on from its last basis.
 
 The result is the optimum of the model with every row: where they are left out, the batteries can hold the reserve the solution counts on, and a model without them is a relaxation.
 
-- A window solved twice says so in the log, at debug level.
+- A window solved more than once says so in the log, at debug level.
+- The dual of a row written twice is the sum of both (`n1_gen_reserve_duals` adds them).
 - Unit commitment, the AC formulations and the master problem write every row with the model. In unit commitment and in the master a second solve takes longer than the rows it leaves out save.
 - A model file holds every row: `PowerSystemAdapter.write_lp()` writes the ones left out into the model before it writes the file.
 

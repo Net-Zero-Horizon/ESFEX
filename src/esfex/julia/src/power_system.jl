@@ -4955,11 +4955,15 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
             for t in 1:hours
                 names = n_sys == 1 ? ["$(prefix)_t$(t)"] :
                     ["$(prefix)_s$(k)_t$(t)" for k in 1:n_sys]
+                # A row whose batteries' energy was written on demand is
+                # there twice (write_battery_reserves!): its dual is the sum
                 for cname in names
                     try
-                        con = constraint_by_name(model, cname)
-                        if con !== nothing
-                            d = priced(con)
+                        cons = [con for con in (constraint_by_name(model, cname),
+                                                constraint_by_name(model, cname * STORED_ROW))
+                                if con !== nothing]
+                        if !isempty(cons)
+                            d = sum(priced, cons)
                             gen_duals[t] += d
                             if abs(d) > 1e-6 && !(cname in binding_names)
                                 push!(binding_names, cname)
