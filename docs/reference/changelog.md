@@ -41,20 +41,18 @@ Per-release notes are also published on the
   of the rows of a dispatch window of a 136-node case, and few steps
   need them. An economic dispatch window now counts the batteries'
   reserve by their free power, solves, and checks with the solution
-  whether they store the energy the reserve needs. If a step lacks it,
-  the variables and rows of every battery go into the model, which is
-  solved once more. The optimum is that of the model with every row. In
-  a 136-node case with 32 generators, 9 batteries and 2-hour steps,
-  eight dispatch windows took 3.3 s each with Gurobi with every row and
-  take 2.1 s, with the same objective, six of them with the second
-  solve. With HiGHS two of those windows took 134 and 97 s and take 5
-  and 1.3 s. The dispatch of a year takes 890 s instead of 1,106 s and
-  that of another year 728 s instead of 882 s, each pair run side by
-  side. Unit commitment, the AC formulations and the master problem
-  write every row with the model: in unit commitment, three windows took
-  15.1 s on average with a second MIP and 12.3 s with every row.
-  `PowerSystemAdapter.write_lp` writes every row into the model before
-  the file. See
+  whether they store the energy the reserve needs. For each reserve row
+  that lacks it, the variables and rows of its batteries go into the model
+  and the row is written again beside the first one; the solver goes on
+  from its last basis. The optimum is that of the model with every row. In
+  a 136-node case with 32 generators, 9 batteries and 2-hour steps, 90
+  dispatch windows of a year took 308 s with Gurobi with every row and take
+  252 s. With HiGHS two of those windows took 246 and 85 s and take 3.8 and
+  4.2 s. Unit commitment, the AC formulations and the master problem write
+  every row with the model: in unit commitment, three windows took 15.1 s on
+  average with a second MIP and 12.3 s with every row.
+  `PowerSystemAdapter.write_lp` writes every row into the model before the
+  file. See
   [Stored energy behind the reserve, on demand](../formulation/operational-dispatch.md#stored-energy-behind-the-reserve-on-demand).
 - **A run loads ESFEX's Julia code compiled.** Every start included the
   Julia module from its source files, and Julia compiled again all that

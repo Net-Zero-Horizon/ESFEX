@@ -10028,7 +10028,7 @@ import Clarabel
 
         @testset "the energy behind a battery's reserve is written on demand" begin
             # A model is built counting the power of its batteries, and the
-            # energy is written once a solution lacks it
+            # energy is written for the rows a solution leaves short of it
             waiting(m) = length(m.ext[:battery_reserves].waiting)
             # Every row by name, with its terms by the names of their columns
             function rows_of(m)
@@ -10048,6 +10048,16 @@ import Clarabel
                 end
             end
             energy_rows(m) = count(k -> occursin("reserve_energy", k), keys(rows_of(m)))
+            stored_rows(m) = count(k -> endswith(k, "_stored"), keys(rows_of(m)))
+            # The rows with every reserve row that has a `_stored` one replaced
+            # by it
+            function without_counted(rows)
+                out = copy(rows)
+                for k in filter(endswith("_stored"), collect(keys(rows)))
+                    out[chopsuffix(k, "_stored")] = pop!(out, k)
+                end
+                return out
+            end
 
             # Two batteries (5 MWh, and empty) and 24 h; the reserve and, with
             # the last two, the generation N-1 (its cover reads the same
@@ -10071,12 +10081,19 @@ import Clarabel
                 @test objective_value(m) ≈ objective_value(f) rtol = 1e-7
                 lost(x) = sum(value, x.reserve_static_loss; init = 0.0)
                 @test lost(v) ≈ lost(w) atol = 1e-5
-                some += waiting(m) == 0 && energy_rows(m) == 48
+                some += 0 < stored_rows(m)
                 # Built again: no energy in it, and all of it once asked for
                 b, _ = create_power_system(inp)
                 @test waiting(b) >= 24 && energy_rows(b) == 0
+                counted = rows_of(b)
+                # The solved model only gained rows, two per step for the two
+                # batteries, and the other steps wait
+                @test all(rows_of(m)[k] == counted[k] for k in keys(counted))
+                @test waiting(m) == waiting(b) - stored_rows(m)
+                @test 2 <= energy_rows(m) <= 2 * stored_rows(m)
                 ESFEX.write_waiting_rows!(b)
-                @test waiting(b) == 0 && same_rows(rows_of(b), rows_of(f))
+                @test waiting(b) == 0 && same_rows(without_counted(rows_of(b)), rows_of(f))
+                @test all(rows_of(b)[k] == counted[k] for k in keys(counted))
                 # A copy of the model waits as it does, over its own columns
                 b, _ = create_power_system(inp)
                 c, _ = ESFEX._copy_with_optimizer(b, inp, "test")
@@ -10085,6 +10102,17 @@ import Clarabel
                 @test objective_value(c) ≈ objective_value(f) rtol = 1e-7
             end
             @test some == 4         # each of these solutions lacked energy
+
+            # A row written twice has one price: the N-1 dual adds both up
+            kw = (; reserve_static_default_ratio = 0.0, n1_generation_reserve_type = "percentage",
+                  n1_generation_reserve_percentage = 0.8, n1...)
+            duals = map((true, false)) do on_demand
+                m, v, inp = bat_dispatch(pair, load; base..., kw..., on_demand)
+                sol = extract_solution(m, v, inp)
+                sol.n1_gen_reserve_duals, sol.n1_binding_contingencies
+            end
+            @test sum(duals[1][1]) ≈ sum(duals[2][1]) rtol = 1e-6
+            @test Set(duals[1][2]) == Set(duals[2][2])
 
             # Enough energy: solved once, and the rows still wait
             m, _, _ = bat_dispatch([mkbat(cap = 200.0)], fill(30.0, 4); cyclic_end_soc = false,

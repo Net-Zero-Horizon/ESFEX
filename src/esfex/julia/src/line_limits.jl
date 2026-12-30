@@ -226,7 +226,7 @@ them (`write_expected_limits!`), then write what waits and the solution does
 not respect, and solve again until it respects everything: in a master, the
 limits of the branches whose flow passes one, for all their steps
 (`lines_over_limit`); in an economic dispatch, the energy behind the
-batteries' reserve, once a row lacks it (`rows_short_of_energy`).
+batteries' reserve, in the rows that lack it (`rows_short_of_energy`).
 The result is the optimum of the model with every row: one left out holds at
 the solution, and its dual is 0. A model where nothing waits is solved once.
 Rows written stay for the next solve.
@@ -249,8 +249,8 @@ function optimize_on_demand!(solve!, model)
         has_values(model) && has_dispatch(termination_status(model), primal_status(model)) || break
         solved = SolvedValues(model)        # read before the model changes
         lines, worst = limits === nothing ? (Int[], 0.0) : lines_over_limit(limits, solved)
-        rows, short = reserves === nothing ? (0, 0.0) : rows_short_of_energy(reserves, solved)
-        isempty(lines) && rows == 0 && break
+        rows, short = reserves === nothing ? (Int[], 0.0) : rows_short_of_energy(reserves, solved)
+        isempty(lines) && isempty(rows) && break
         limits === nothing || detach_solver!(model)
         if !isempty(lines)
             limits.rounds += 1
@@ -261,12 +261,12 @@ function optimize_on_demand!(solve!, model)
                   "$(length(limits.written) + length(limits.steps)) " *
                   "branches now and is solved again" _group = :line_limits
         end
-        if rows > 0
+        if !isempty(rows)
             waiting = length(reserves.waiting)
-            write_battery_reserves!(model, reserves)
-            @debug "Battery reserve: solve $(solves), $(rows) of $(waiting) reserve row(s) without " *
-                   "the stored energy they need (up to $(round(short; digits = 1)) MW); the model " *
-                   "holds the batteries' energy now and is solved again"
+            write_battery_reserves!(model, reserves, rows)
+            @debug "Battery reserve: solve $(solves), $(length(rows)) of $(waiting) reserve row(s) " *
+                   "without the stored energy they need (up to $(round(short; digits = 1)) MW); " *
+                   "the model holds the energy of their batteries now and is solved again"
         end
         solve!()
         solves += 1
