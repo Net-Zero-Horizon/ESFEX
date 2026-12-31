@@ -4634,11 +4634,14 @@ class Orchestrator:
         around a shorter profile), and 1.0 in every hour for a unit without a
         profile (the dispatch runs such a unit at full capacity), × its
         scheduled outages in that year (``outage_schedule``, as the dispatch
-        folds them in).
+        folds them in). A unit with a reservoir has no more energy than its
+        water gives (:meth:`_reservoir_energy`): above it, its power is
+        lower by the same factor in every step.
         """
         from esfex.bridge.converters import unit_outage_factors
         cache = getattr(self, '_availability_cache', None) or {}
         sched = getattr(self.primary_system, "outage_schedule", None) or []
+        water = self._reservoir_energy(hours, num_nodes, year_idx)
         re_available = np.zeros((hours, num_nodes))
         for avail_key, rated in units:
             rated = np.asarray(rated, dtype=float)[:num_nodes]
@@ -4664,8 +4667,56 @@ class Orchestrator:
                 for key in ((1, 0), (1, n + 1)):
                     if key in outages:
                         a = a * outages[key][:len(a)]
-                re_available[:, n] += rated[n] * a
+                power = rated[n] * a
+                energy = water.get((avail_key, n))
+                if energy is not None and power.sum() > energy:
+                    power = power * (energy / power.sum())
+                re_available[:, n] += power
         return re_available
+
+    def _reservoir_energy(self, hours: int, num_nodes: int,
+                          year_idx: int = 0) -> dict[tuple[str, int], float]:
+        """Energy (MWh) the water of the year gives each reservoir,
+        ``{(generator key, node): MWh}``: its inflow, and all the water of the
+        reservoirs that discharge into it (``cascade_downstream``, at its
+        first node with a reservoir), × its turbine efficiency. No inflow
+        file is no inflow, as in the model. A year ends at the level it
+        starts with, so the stored water adds nothing; evaporation is left
+        out."""
+        cache = getattr(self, "_inflow_cache", None) or {}
+        reservoirs = {
+            key: [n for n, c in enumerate(gen.reservoir_capacity[:num_nodes]) if c > 0]
+            for key, gen in self.primary_system.generators.items()
+            if any(c > 0 for c in (gen.reservoir_capacity or []))}
+        if not reservoirs:
+            return {}
+        gens = self.primary_system.generators
+        inflow = {}
+        for key, nodes in reservoirs.items():
+            profile = cache.get(key)
+            block = (np.zeros((hours, 1)) if profile is None or len(profile) == 0
+                     else _profile_year_block(np.asarray(profile, dtype=float), year_idx, hours))
+            if block.ndim == 1:
+                block = block[:, None]
+            inflow[key] = {n: float(block[:, n].sum()) if n < block.shape[1] else 0.0
+                           for n in nodes}
+
+        def water(key: str, node: int, below: frozenset = frozenset()) -> float:
+            total = inflow[key][node]
+            if node != reservoirs[key][0]:
+                return total
+            for up, nodes in reservoirs.items():
+                if up in below or up == key or gens[up].cascade_downstream != gens[key].name:
+                    continue
+                total += sum(water(up, n, below | {key}) for n in nodes)
+            return total
+
+        def efficiency(key: str, node: int) -> float:
+            values = gens[key].reservoir_turbine_efficiency or []
+            return float(values[node]) if node < len(values) else 0.9
+
+        return {(key, n): water(key, n) * efficiency(key, n)
+                for key, nodes in reservoirs.items() for n in nodes}
 
     def _existing_renewables(self, num_nodes: int):
         """``(key, MW per node)`` of the configured renewable generators as
@@ -4692,19 +4743,28 @@ class Orchestrator:
             if gen.type == "Renewable"
         ]
 
+    @staticmethod
+    def _usable_renewable(re_available: np.ndarray, demand: np.ndarray) -> float:
+        """Renewable energy (MWh) the nodes given can use, ``(hours, nodes)``
+        both: each hour, what they have available together up to what they
+        demand together. The network takes a node's surplus to the others, so
+        only what passes the demand of them all is lost."""
+        return float(np.minimum(re_available.sum(axis=1), demand.sum(axis=1)).sum())
+
     def _calculate_initial_re_penetration(
         self,
         first_year_demand: np.ndarray,
     ) -> float:
-        """Calculate initial RE penetration using per-timestep dispatch estimate.
+        """Initial RE penetration of the whole run, before any solve.
 
         The RE share is renewable over total generation (:func:`re_share`).
-        Before any solve, generation is taken to meet the demand each
-        timestep: the renewable part is ``min(RE_available, demand)`` (excess
-        RE above demand is curtailed) and fossil units make up the rest, so
-        the share is Σ usable RE / Σ demand. This accounts for the temporal
-        mismatch between renewable availability and load profiles. A
-        renewable unit without an availability profile counts at full
+        Generation is taken to meet the demand each timestep: the renewable
+        part is what the renewables of a system have available up to the
+        demand of the system (:meth:`_usable_renewable`; the excess is
+        curtailed) and fossil units make up the rest, so the share is
+        Σ usable RE / Σ demand. The systems of a merged run count each
+        against its own demand (:meth:`_calculate_per_system_initial_re`).
+        A renewable unit without an availability profile counts at full
         capacity, and scheduled outages apply, as in the dispatch.
 
         Args:
@@ -4713,24 +4773,16 @@ class Orchestrator:
         Returns:
             Initial RE penetration as fraction (0-1)
         """
-        hours = first_year_demand.shape[0]
-        num_nodes = first_year_demand.shape[1]
-        re_available = self._renewable_available(
-            self._existing_renewables(num_nodes), hours, num_nodes)
-
-        # Per-timestep: usable RE = min(RE_available, demand)
-        demand = first_year_demand[:hours, :]
-        usable_re = np.minimum(re_available, demand)
-        total_usable_re = float(np.sum(usable_re))
-        total_demand = float(np.sum(demand))
-
-        initial_re = total_usable_re / total_demand if total_demand > 0 else 0.0
-        initial_re = min(1.0, max(0.0, initial_re))
-
+        demand = first_year_demand.sum()
+        if demand <= 0:
+            return 0.0
+        shares = self._calculate_per_system_initial_re(first_year_demand)
+        nodes = self._initial_share_nodes(first_year_demand.shape[1])
+        initial_re = float(sum(
+            shares[name] * first_year_demand[:, span].sum()
+            for name, span in nodes.items()) / demand)
         logger.debug(f"Calculated initial RE penetration: {initial_re:.2%} "
-                    f"(usable RE: {total_usable_re:.0f}, "
-                    f"demand: {total_demand:.0f})")
-
+                     f"(demand: {demand:.0f})")
         return initial_re
 
     def _estimate_achievable_re(
@@ -4744,8 +4796,9 @@ class Orchestrator:
         over the whole network or over ``nodes`` (one system of a merged run:
         its own renewables against its own demand).
 
-        usable_re = min(Σ rated×availability, demand) per timestep, summed and
-        divided by demand — the same dispatch-estimate convention as
+        usable_re = min(Σ rated×availability, Σ demand) per timestep over
+        those nodes (``_usable_renewable``), summed and divided by demand —
+        the same dispatch-estimate convention as
         ``_calculate_initial_re_penetration`` and the master's energy-based RE
         constraint, but evaluated against the cumulative (post-investment)
         capacities for this year.
@@ -4765,7 +4818,7 @@ class Orchestrator:
         if nodes is not None:
             re_available = re_available[:, nodes]
             demand = demand[:, nodes]
-        usable_re = float(np.minimum(re_available, demand).sum())
+        usable_re = self._usable_renewable(re_available, demand)
         total_demand = float(demand.sum())
         return usable_re / total_demand if total_demand > 0 else 0.0
 
@@ -4942,16 +4995,22 @@ class Orchestrator:
                     f"{', '.join(map(str, declared))}, outside the planned years "
                     f"{years[0]}-{years[-1]}: no year of the plan is asked for them")
 
+    def _initial_share_nodes(self, num_nodes: int) -> dict[str, slice]:
+        """The nodes of each system of the run (one system: all of them)."""
+        offsets = self._system_node_offsets or {}
+        if len(offsets) <= 1:
+            return {next(iter(offsets), self.system_name): slice(0, num_nodes)}
+        ends = [*list(offsets.values())[1:], num_nodes]
+        return {name: slice(start, end)
+                for (name, start), end in zip(offsets.items(), ends)}
+
     def _calculate_per_system_initial_re(
         self,
         first_year_demand: np.ndarray,
     ) -> dict[str, float]:
-        """Calculate initial RE penetration per system using dispatch estimate.
-
-        For each system and timestep, usable RE = ``min(RE_available, demand)``
-        to account for temporal mismatch, over the demand: the system's RE
-        share (renewable over total generation) with generation meeting the
-        demand, as ``_calculate_initial_re_penetration``.
+        """Initial RE penetration of each system: the renewable energy its
+        demand can take each timestep (:meth:`_usable_renewable`) over its
+        demand, as :meth:`_calculate_initial_re_penetration` describes.
 
         Args:
             first_year_demand: Demand array for first year (hours × nodes)
@@ -4959,39 +5018,17 @@ class Orchestrator:
         Returns:
             Dict mapping system name to initial RE penetration (0-1)
         """
-        if not self._system_node_offsets or len(self._system_node_offsets) <= 1:
-            sname = list(self._system_node_offsets.keys())[0] if self._system_node_offsets else self.system_name
-            return {sname: self._calculate_initial_re_penetration(first_year_demand)}
-
-        hours = first_year_demand.shape[0]
-        num_nodes = first_year_demand.shape[1]
-        sys_names = list(self._system_node_offsets.keys())
-        result = {}
-
-        # Per-timestep RE availability at each node (global)
+        hours, num_nodes = first_year_demand.shape
         re_available = self._renewable_available(
             self._existing_renewables(num_nodes), hours, num_nodes)
-
-        for i, sname in enumerate(sys_names):
-            off = self._system_node_offsets[sname]
-            if i + 1 < len(sys_names):
-                cnt = list(self._system_node_offsets.values())[i + 1] - off
-            else:
-                cnt = num_nodes - off
-
-            sys_demand = first_year_demand[:, off:off + cnt]
-            sys_re = re_available[:, off:off + cnt]
-            # Per-timestep per-node: usable RE = min(RE, demand)
-            usable = np.minimum(sys_re, sys_demand)
-            total_usable = float(np.sum(usable))
-            total_dem = float(np.sum(sys_demand))
-
-            re_pen = min(1.0, max(0.0, total_usable / total_dem)) if total_dem > 0 else 0.0
-            result[sname] = re_pen
-            logger.debug(f"  System '{sname}' initial RE: {re_pen:.2%} "
-                        f"(usable RE: {total_usable:.0f}, "
-                        f"demand: {total_dem:.0f})")
-
+        result = {}
+        for name, nodes in self._initial_share_nodes(num_nodes).items():
+            demand = first_year_demand[:, nodes]
+            total = float(demand.sum())
+            usable = self._usable_renewable(re_available[:, nodes], demand)
+            result[name] = min(1.0, max(0.0, usable / total)) if total > 0 else 0.0
+            logger.debug(f"  System '{name}' initial RE: {result[name]:.2%} "
+                         f"(usable RE: {usable:.0f}, demand: {total:.0f})")
         return result
 
     def _bus_pairs_to_node_flows(self, pair_series: dict, num_nodes: int) -> np.ndarray:
@@ -5444,9 +5481,6 @@ class Orchestrator:
 
             first_year_demand = master_demand[:min(hours_per_year_raw, master_demand.shape[0]), :]
             overall_initial_re = self._calculate_initial_re_penetration(first_year_demand)
-            config_initial_re = getattr(primary, 'initial_re_penetration', None)
-            if config_initial_re and config_initial_re > 0.0:
-                overall_initial_re = config_initial_re
 
             # Per-system initial RE and system_node_ranges
             per_system_initial_re = self._calculate_per_system_initial_re(first_year_demand)
@@ -6585,12 +6619,7 @@ class Orchestrator:
             # Use first year demand (before aggregation for more accurate calculation)
             first_year_hours = hours_for_year(years_range[0])
             first_year_demand = master_demand[:min(first_year_hours, master_demand.shape[0]), :]
-            calculated_initial_re = self._calculate_initial_re_penetration(first_year_demand)
-
-            # Use calculated value, or config value if explicitly set
-            initial_re = getattr(primary, 'initial_re_penetration', None)
-            if initial_re is None or initial_re == 0.0:
-                initial_re = calculated_initial_re
+            initial_re = self._calculate_initial_re_penetration(first_year_demand)
             logger.debug(f"Initial RE penetration: {initial_re:.2%}")
 
             # Per-system RE for foresight mode
@@ -7852,12 +7881,9 @@ class Orchestrator:
         # demand_growth is not used anymore - EV growth is embedded in profiles
         demand_growth = 0.0  # Base demand doesn't grow, only EV demand grows via S-curve
 
-        # Calculate initial RE penetration from existing capacity if not set
-        re_target_initial = getattr(self.primary_system, 'initial_re_penetration', None)
-        if re_target_initial is None or re_target_initial == 0.0:
-            # Calculate from existing capacity
-            first_year_demand = self._base_demand[:min(hours_per_year, len(self._base_demand))]
-            re_target_initial = self._calculate_initial_re_penetration(first_year_demand)
+        # Initial RE penetration from existing capacity
+        first_year_demand = self._base_demand[:min(hours_per_year, len(self._base_demand))]
+        re_target_initial = self._calculate_initial_re_penetration(first_year_demand)
         logger.debug(f"RE target table: initial share {re_target_initial:.2%}")
 
         demand_table = Table(title=f"Demand & RE Target Summary - {system_name}", show_header=True, title_style="bold blue")

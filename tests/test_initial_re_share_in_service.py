@@ -12,10 +12,21 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, "tests")
-from test_runner import _make_esfex_config, _make_generator  # noqa: E402
+from test_runner import (  # noqa: E402
+    _make_esfex_config,
+    _make_generator,
+)
+from test_runner import (
+    _make_system_config as _runner_system,
+)
 from test_zones import _make_system_config, _make_technology  # noqa: E402
 
-from esfex.config.schema import MasterProblemConfig, PenaltiesConfig, TemporalConfig  # noqa: E402
+from esfex.config.schema import (  # noqa: E402
+    MasterProblemConfig,
+    MetaNetworkConfig,
+    PenaltiesConfig,
+    TemporalConfig,
+)
 from esfex.runner import Orchestrator  # noqa: E402
 
 DEMAND = np.full((24, 1), 80.0)
@@ -109,3 +120,118 @@ def test_the_first_years_growth_cap_starts_from_what_is_in_service(tmp_path):
     built = float(np.sum([np.sum(v) for k, v in plan["investments"][y1].items()
                           if k.startswith("tech_investment_power")]))
     assert built == pytest.approx(8.0, abs=0.01)
+
+
+# ---------------------------------------------------------------------------
+# What a node sends to the others counts; a reservoir counts its water
+# ---------------------------------------------------------------------------
+
+def test_a_nodes_surplus_serves_the_rest_of_the_system(tmp_path):
+    """60 MW of hydro at a node of 20 MW of demand, in a system of 80 MW.
+    Each node's renewables counted up to its own demand: 20 MW, 25 %."""
+    orch = _orchestrator(tmp_path, _hydro(0, power=(60.0, 0.0)), nodes=2)
+    demand = np.tile([20.0, 60.0], (24, 1))
+    assert orch._calculate_initial_re_penetration(demand) == pytest.approx(0.75)
+    # The excess over the demand of the whole system, hour by hour, is lost
+    demand[:12] = [10.0, 20.0]
+    assert orch._calculate_initial_re_penetration(demand) == pytest.approx(
+        (30.0 + 60.0) / (30.0 + 80.0))
+    # The share the dispatch's target is capped at counts the same way
+    units = {k: {"type": g.type, "rated_power": list(g.rated_power)}
+             for k, g in orch.primary_system.generators.items()}
+    assert orch._estimate_achievable_re(units, demand) == pytest.approx(90.0 / 110.0)
+
+
+def _two_systems(tmp_path, power, **kw):
+    systems = {}
+    for name, mw in power.items():
+        s = _make_system_config(num_nodes=1, coords=[(21.0, -80.0)],
+                                generators={"hydro": _hydro(0, power=(mw,), **kw)})
+        systems[name] = s.model_copy(update={"name": name})
+    cfg = _make_esfex_config(next(iter(systems.values())), systems=systems,
+                             meta_network=MetaNetworkConfig(systems=list(systems)))
+    return Orchestrator(cfg, output_dir=tmp_path)
+
+
+def test_a_systems_surplus_is_not_the_other_systems_share(tmp_path):
+    orch = _two_systems(tmp_path, {"A": 60.0, "B": 0.0})
+    demand = np.tile([20.0, 60.0], (24, 1))
+    assert orch._calculate_per_system_initial_re(demand) == {"A": 1.0, "B": 0.0}
+    # The run's share: the systems' energy over all the demand
+    assert orch._calculate_initial_re_penetration(demand) == pytest.approx(0.25)
+
+
+def _reservoir(power, **kw):
+    return _hydro(0, power=power,
+                  reservoir_capacity=[1000.0 * (p > 0) for p in power],
+                  reservoir_turbine_efficiency=[0.8] * len(power), **kw)
+
+
+def test_a_reservoir_counts_the_energy_of_its_water(tmp_path):
+    """50 MW with an inflow of 10 MW-eq and a turbine of 80 %: 8 MW, not 50."""
+    orch = _orchestrator(tmp_path, _reservoir((50.0,)))
+    key = next(k for k in orch.primary_system.generators if k.endswith("hydro"))
+    # The reservoir moves the water of the first hours to the others
+    orch._inflow_cache = {key: np.repeat([[40.0], [0.0]], [6, 18], axis=0)}
+    assert orch._calculate_initial_re_penetration(DEMAND) == pytest.approx(8.0 / 80.0)
+    # More water than the turbines take in the year: their power
+    orch._inflow_cache = {key: np.full((24, 1), 100.0)}
+    assert orch._calculate_initial_re_penetration(DEMAND) == pytest.approx(50.0 / 80.0)
+    # Without an inflow the model gives it none
+    orch._inflow_cache = {}
+    assert orch._calculate_initial_re_penetration(DEMAND) == 0.0
+
+
+@pytest.mark.parametrize("two_systems", [False, True])
+def test_a_reservoir_counts_the_water_of_those_above_it(tmp_path, two_systems):
+    """The upper reservoir discharges into the lower one. The merge of a run
+    renamed the units and not the name the upper one discharges into, so the
+    lower one got no water from it, in the model either."""
+    nodes = 1 if two_systems else 2
+    gens = {
+        "up": _reservoir((50.0,) + (0.0,) * (nodes - 1), cascade_downstream="Lower")
+        .model_copy(update={"name": "Upper"}),
+        "low": _reservoir((0.0,) * (nodes - 1) + (50.0,)).model_copy(update={"name": "Lower"})}
+    system = _make_system_config(num_nodes=nodes, generators=gens,
+                                 coords=[(21.0, -80.0 + i) for i in range(nodes)])
+    a = system.model_copy(update={"name": "A"})
+    systems = {"A": a, "B": system.model_copy(update={"name": "B"})} if two_systems else {"A": a}
+    orch = Orchestrator(_make_esfex_config(
+        a, systems=systems, meta_network=MetaNetworkConfig(systems=list(systems))),
+        output_dir=tmp_path)
+    merged = orch.primary_system.generators
+    for key, gen in merged.items():
+        if key.endswith("up"):
+            assert gen.cascade_downstream == merged[key[:-2] + "low"].name
+    orch._inflow_cache = {k: np.full((24, 2), 10.0) for k in merged if k.endswith("up")}
+    # The same water passes both turbines of each system
+    assert list(orch._reservoir_energy(24, 2).values()) == pytest.approx(
+        [10.0 * 24 * 0.8] * 2 * len(systems))
+
+
+@pytest.mark.julia
+def test_the_growth_cap_leaves_the_existing_renewables_running(tmp_path):
+    """The hydro of a node serves another. With the share of 25 % its own
+    demand gave it, a cap of one point a year held the first year to 26 %
+    and curtailed hydro the system already had."""
+    demand = tmp_path / "demand.csv"
+    np.savetxt(demand, np.tile([20.0, 60.0], (8760, 1)), delimiter=",")
+    gas = _make_generator("Gas", "Non-renewable", "Gas", [150.0, 150.0],
+                          life_time=[40, 40], degradation_rate=[0.0, 0.0],
+                          fuel_cost=[50.0, 50.0])
+    base = _runner_system(num_nodes=2, generators={
+        "gas": gas, "hydro": _hydro(0, power=(60.0, 0.0), fuel_cost=[0.0, 0.0])})
+    sysc = base.model_copy(update={
+        "demand_path": str(demand), "target_re_penetration": 0.0,
+        "min_annual_increment": 0.0, "max_annual_increment": 0.01,
+        "penalties": PenaltiesConfig(loss_of_load=10000.0)})
+    cfg = _make_esfex_config(
+        sysc, simulation_mode="development",
+        temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720,
+                                overlap_hours=0),
+        master_problem=MasterProblemConfig())
+    orch = Orchestrator(cfg, output_dir=tmp_path / "out")
+    orch.run(years=1, master_only=True)
+    shares, = orch._plan_re_share.values()
+    assert shares[2024] == pytest.approx(0.75)        # the initial share
+    assert shares[2025] == pytest.approx(0.75, abs=0.005)
