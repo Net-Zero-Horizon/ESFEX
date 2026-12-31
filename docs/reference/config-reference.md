@@ -639,7 +639,7 @@ Empty lists mean no reservoir. With `reservoir_capacity` set, the unit is dispat
 | `reservoir_invest_max` | list[float] | `[]` | Max reservoir expansion (MWh) |
 | `reservoir_lead_time` | int (≥ 0) | `0` | Construction time (whole years) of a reservoir expansion, as [`lead_time` of a technology](#technologyconfig) |
 | `reservoir_min_release` | list[float] | `[]` | Mandatory minimum reservoir release per node (MW-eq) — ecological / minimum environmental flow. 0 = none. |
-| `cascade_downstream` | str | `""` | Name of the downstream reservoir generator this unit discharges into (hydraulic cascade). Empty = terminal reservoir. |
+| `cascade_downstream` | str | `""` | `name` of the reservoir generator of the same system this unit discharges into (hydraulic cascade). Empty = terminal reservoir. |
 | `cascade_delay_hours` | int (≥ 0) | `0` | Water travel time (hours) before this unit's release reaches its cascade_downstream reservoir, rounded to whole time steps. |
 | `reservoir_head_min_factor` | list[float] | `[]` | Per-node turbine power-availability factor at the minimum reservoir level (0-1]. 1.0 = no head effect; below 1.0 the available power scales linearly with the fill level (head dependence). |
 

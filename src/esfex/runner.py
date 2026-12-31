@@ -2109,6 +2109,9 @@ class Orchestrator:
                         for k, v in bipn.items()
                     }
                 d["name"] = f"{sname}/{gen.name}"
+                # The reservoir it discharges into goes by its new name too
+                if gen.cascade_downstream:
+                    d["cascade_downstream"] = f"{sname}/{gen.cascade_downstream}"
                 # Each system has its own life-extension switch
                 if gen.life_extension is None:
                     d["life_extension"] = sys.life_extension

@@ -405,6 +405,10 @@ Per-release notes are also published on the
   showed under their raw name, without a description and in "$/unit". They
   now have their family, their code and their unit. See
   [Families in the binding report](constraint-catalog.md#families-in-the-binding-report).
+- **Reservoirs in cascade work in runs of more than one node.** Such a run
+  puts the name of the system before the name of each unit, and
+  `cascade_downstream` kept the name as written, so no unit matched it and
+  the lower reservoir got no water from the upper one, without a warning.
 
 ## [0.5.0] — 2026-12-27
 
