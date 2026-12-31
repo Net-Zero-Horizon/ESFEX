@@ -575,7 +575,7 @@ Any other key under `penalties` is reported as an unknown key when the configura
 
     TARGET_RE_PENETRATION: 0.8           # RE share asked for in the last planned year
     # target_re_penetration_by_year: {2030: 0.4, 2050: 0.8}  # targets by year, in its place
-    MIN_ANNUAL_INCREMENT: 0.01           # least yearly growth of the share (a floor every year)
+    MIN_ANNUAL_INCREMENT: 0.01           # least yearly growth of the share, up to the target
     MAX_ANNUAL_INCREMENT: 0.1            # also the most the renewable share of demand grows a year
     max_annual_investment: 20000000000.0  # $/year investment budget (master)
     budget_scope: investment             # or total: investment + operation, in the plan and the dispatch

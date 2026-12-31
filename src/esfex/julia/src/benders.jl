@@ -455,7 +455,7 @@ function add_benders_day_shares!(master::Model, input::MasterProblemInput,
         for s in eachindex(systems)
             with_demand = [d for d in eachindex(days) if demand[d][s] > 0]
             capped = benders_re_capped(input, s)
-            re_required_share(input, targets, s, y) > 0 && share!(:re_target, s, with_demand)
+            targets[(s, y)] > 0 && share!(:re_target, s, with_demand)
             capped && share!(:re_cap, s, with_demand)
             capped && (s, y) in share_years && share!(:re_share, s, with_demand)
             curtailment_ratio(input, systems[s]) < 1.0 &&

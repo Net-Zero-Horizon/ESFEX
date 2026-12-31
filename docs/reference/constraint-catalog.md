@@ -287,7 +287,7 @@ Only with the system's `planning_reserve: true` (off by default).
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `re_target_s{s}_y{y}` | RE-1, RE-2, RE-3a | Annual renewable generation of system `s` (representative days scaled to the year) + `slack_re_s{s}_y{y}` (MWh, at `fre_penetration_loss` per MWh) >= max(the year's target, initial + y × `min_re_increment`) × its total generation; one per scenario (`_sc{k}`) in a stochastic master. Not built in a year where that share is 0 (a year without a target and `min_annual_increment: 0`) |
+| `re_target_s{s}_y{y}` | RE-1, RE-2, RE-3a | Annual renewable generation of system `s` (representative days scaled to the year) + `slack_re_s{s}_y{y}` (MWh, at `fre_penetration_loss` per MWh) >= max(the year's target, initial + y × `min_re_increment` up to the system's highest target) × its total generation; one per scenario (`_sc{k}`) in a stochastic master. Not built in a year where that share is 0 (a year without a target and `min_annual_increment: 0`) |
 | `re_max_increment_s{s}_y{y}` | RE-3b | Renewable generation <= what the previous year's renewable share of demand allows + `max_re_increment` × demand + `slack_re_cap_s{s}_y{y}` (at VOLL), in GWh; year 1 from the initial share × demand (myopic: the share of demand last year achieved), later years last year's `re_cap_energy` × the demand growth; one per scenario (`_sc{k}`) in a stochastic master |
 | `re_cap_energy_s{s}_y{y}` | RE-3d | Only with `max_re_increment` < 1: the variable `re_cap_energy_s{s}_y{y}` (GWh) = the year's renewable generation (representative days scaled to the year) / 10³; one per scenario (`_sc{k}`) in a stochastic master |
 

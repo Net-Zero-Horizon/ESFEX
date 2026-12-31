@@ -337,18 +337,25 @@ import Clarabel
     end
 
     @testset "declared_re_target" begin
-        f = ESFEX.declared_re_target
-        # A year with a target asks for it, one without it asks nothing
-        @test f(1, 0.8, 0.2, 0.0, 1.0) ≈ 0.8
-        @test f(3, 0.0, 0.2, 0.0, 1.0) == 0.0
+        # Share asked of year y of n: target, initial share, min and max step
+        f(y, n, target, init, lo, hi) = ESFEX.declared_re_target(
+            y, n, ESFEX.SystemNodeRange("s", 1, 1, init, target, lo, hi))
+        # The last year asks for the target, the others for nothing
+        @test f(1, 1, 0.8, 0.2, 0.0, 1.0) ≈ 0.8
+        @test f(2, 3, 0.8, 0.2, 0.0, 1.0) == 0.0
+        @test f(3, 3, 0.0, 0.2, 0.0, 1.0) == 0.0
         # Never above what the maximum increment reaches from year 0, nor 100 %
-        @test f(3, 0.8, 0.2, 0.0, 0.1) ≈ 0.5
-        @test f(3, 1.0, 0.9, 0.0, 0.1) == 1.0
+        @test f(3, 3, 0.8, 0.2, 0.0, 0.1) ≈ 0.5
+        @test f(3, 3, 1.0, 0.9, 0.0, 0.1) == 1.0
         # A minimum increment asks for its floor with or without a target
-        @test f(1, 0.0, 0.3, 0.01, 1.0) ≈ 0.31
-        @test f(3, 0.4, 0.2, 0.2, 1.0) ≈ 0.8
+        @test f(1, 3, 0.8, 0.3, 0.01, 1.0) ≈ 0.31
+        @test f(1, 3, 0.0, 0.3, 0.01, 1.0) ≈ 0.31
+        # The floor stops at the target: 1 point a year from 28 % asked 54 %
+        # in year 26 of a system whose target is 30 %
+        @test [f(y, 26, 0.30, 0.28, 0.01, 0.1) for y in (1, 2, 3, 26)] ≈ [0.29, 0.30, 0.30, 0.30]
         # A target below the initial share is asked for as it is
-        @test f(1, 0.2, 0.3, 0.0, 1.0) ≈ 0.2
+        @test f(1, 1, 0.2, 0.3, 0.0, 1.0) ≈ 0.2
+        @test f(1, 2, 0.2, 0.3, 0.01, 1.0) ≈ 0.2
     end
 
     @testset "select_representative_days" begin
@@ -1820,8 +1827,7 @@ import Clarabel
                     target_re_penetration = 0.0, initial_re_penetration = init,
                     min_re_increment = lo, max_re_increment = hi,
                     representative_days_per_year = 1, min_day_separation = 1,
-                    # RE-1 off: the floor alone
-                    re_target_override = Dict((1, y) => 0.0 for y in eachindex(years)),
+                    # No target: the floor alone
                     loss_of_load_penalty = 1.0e7, verbose = false)
                 model, mvars, _ = create_master_problem(inp; use_representative_days = true)
                 optimize!(model)
@@ -1844,6 +1850,8 @@ import Clarabel
             # the floor is priced, the cap holds the actual share
             @test credited([2025], 0.0, 0.2, 0.1)[1] ≈ 0.2 atol = 1e-6
             @test ESFEX.re_increment_floor(0.8, 0.15, 0) ≈ 0.8
+            @test ESFEX.re_increment_floor(0.8, 0.0, 3) == 0.0
+            @test ESFEX.re_increment_floor(0.8, 0.15, 1, 0.9) ≈ 0.9
             @test ESFEX.re_increment_floor(0.8, 0.15, 1) ≈ 0.95
             @test ESFEX.re_increment_floor(0.8, 0.15, 2) == 1.0
             @test ESFEX.re_increment_floor(1.2, 0.01, 0) == 1.0
@@ -2270,8 +2278,8 @@ import Clarabel
             fl = two([SystemNodeRange("A", 1, 1, 0.0, 0.0, 0.0, 1.0),
                       SystemNodeRange("B", 2, 1, 0.0, 0.0, 0.05, 1.0)])
             ft = ESFEX.calculate_target_ratios(fl)
-            @test ESFEX.re_required_share(fl, ft, 1, 2) == 0.0
-            @test ESFEX.re_required_share(fl, ft, 2, 2) ≈ 0.10 atol = 1e-12
+            @test ft[(1, 2)] == 0.0
+            @test ft[(2, 2)] ≈ 0.10 atol = 1e-12
             # A range without its own policy takes the input's
             dflt = two([SystemNodeRange("A", 1, 1, 0.0), SystemNodeRange("B", 2, 1, 0.0)])
             @test ESFEX.calculate_target_ratios(dflt)[(2, 3)] ≈ 0.3 atol = 1e-12

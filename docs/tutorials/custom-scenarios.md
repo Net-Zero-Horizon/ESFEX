@@ -147,7 +147,7 @@ The starting RE share is computed from the existing renewable generators and the
 | 20 | 67% |
 | 25 | 80% |
 
-`MIN_ANNUAL_INCREMENT` asks for steady progress, with a floor every year in both modes; `MAX_ANNUAL_INCREMENT` prevents unrealistic construction rates. Because of the clamp, a myopic path can end below or above the target. Shortfalls are paid at `penalties.fre_penetration_loss` per MWh. See [Master Problem](../user-guide/master-problem.md#re-penetration-trajectory) for the details and for `myopic` planning.
+`MIN_ANNUAL_INCREMENT` asks for steady progress, with a floor every year in both modes that stops at the highest target; `MAX_ANNUAL_INCREMENT` prevents unrealistic construction rates. Because of the clamp, a myopic path can end below the target or reach it early. Shortfalls are paid at `penalties.fre_penetration_loss` per MWh. See [Master Problem](../user-guide/master-problem.md#re-penetration-trajectory) for the details and for `myopic` planning.
 
 ### Comparing RE Target Levels
 

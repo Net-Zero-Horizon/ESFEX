@@ -38,9 +38,10 @@ def test_trajectory_is_linear_with_clamped_steps():
     # Steps of 0.15 clamped to 0.05: the path ends below the target
     assert re_target_trajectory(0.0, 0.6, 4, 0.01, 0.05) == pytest.approx(
         [0.05, 0.10, 0.15, 0.20])
-    # A step below the minimum is raised to it
-    assert re_target_trajectory(0.4, 0.42, 3, 0.05, 1.0) == pytest.approx(
-        [0.45, 0.50, 0.55])
+    # A step below the minimum is raised to it, up to the target: this path
+    # went on to 55 %
+    assert re_target_trajectory(0.4, 0.48, 3, 0.05, 1.0) == pytest.approx(
+        [0.45, 0.48, 0.48])
     assert re_target_trajectory(0.3, 0.8, 1, 0.0, 1.0) == pytest.approx([0.8])
 
 
@@ -51,8 +52,8 @@ def test_no_target_and_no_minimum_increment_ask_nothing():
     assert re_target_trajectory(0.3, 0.0, 4, 0.0, 1.0) == [0.0] * 4
     # A minimum increment asks for its floor without a target
     assert re_target_trajectory(0.3, 0.0, 2, 0.01, 1.0) == pytest.approx([0.31, 0.32])
-    # A target below the initial share holds the share
-    assert re_target_trajectory(0.3, 0.2, 2, 0.0, 1.0) == pytest.approx([0.3, 0.3])
+    # A target below the initial share asks for no more than itself
+    assert re_target_trajectory(0.3, 0.2, 2, 0.0, 1.0) == pytest.approx([0.2, 0.2])
 
 
 def test_year_one_target_is_not_below_the_increment_floor():
@@ -96,6 +97,21 @@ def test_declared_years_only_under_perfect_foresight():
     assert re_declared_targets(0.9, {}, 3, 0.05, 1.0) == pytest.approx([0.95, 1.0, 1.0])
 
 
+def test_the_minimum_increment_stops_at_the_highest_target():
+    """From 28 % to a target of 30 % in 26 years, the default point a year
+    asked for 54 % in the last one, in both planning modes."""
+    for path in (re_declared_targets, _trajectory):
+        asked = path(0.28, {26: 0.30}, 26, 0.01, 0.10)
+        assert asked[:2] == pytest.approx([0.29, 0.30])
+        assert asked[2:] == pytest.approx([0.30] * 24)
+        # The highest of several, before and after its year; one after the
+        # plan counts
+        assert path(0.1, {1: 0.4, 3: 0.2}, 5, 0.1, 1.0)[-1] == pytest.approx(0.4)
+        assert path(0.1, {9: 0.4}, 5, 0.1, 1.0)[-1] == pytest.approx(0.4)
+        # Without a target it goes on to 100 %
+        assert path(0.1, {}, 5, 0.2, 1.0) == pytest.approx([0.3, 0.5, 0.7, 0.9, 1.0])
+
+
 @pytest.mark.julia
 def test_declared_targets_match_the_julia_master():
     from esfex.bridge.julia_setup import get_esfex_module
@@ -103,10 +119,13 @@ def test_declared_targets_match_the_julia_master():
     ESFEX = get_esfex_module()
     for init, target, years, lo, hi in [(0.1, 0.9, 6, 0.01, 0.10),
                                         (0.0, 0.3, 4, 0.12, 1.0),
+                                        (0.4, 0.3, 3, 0.05, 1.0),
+                                        (0.8, 0.0, 4, 0.10, 1.0),
                                         (0.2, 0.5, 3, 0.0, 1.0)]:
-        jl = [float(ESFEX.declared_re_target(y, target if y == years else 0.0, init, lo, hi))
-              for y in range(1, years + 1)]
-        assert re_declared_targets(init, {years: target}, years, lo, hi) == pytest.approx(jl)
+        system = ESFEX.SystemNodeRange("s", 1, 1, init, target, lo, hi)
+        jl = [float(ESFEX.declared_re_target(y, years, system)) for y in range(1, years + 1)]
+        assert re_declared_targets(init, re_target_positions(target, {}, list(range(years))),
+                                   years, lo, hi) == pytest.approx(jl)
 
 
 def test_each_myopic_year_gets_its_trajectory_target(tmp_path):
@@ -148,7 +167,7 @@ def test_each_myopic_year_gets_its_trajectory_target(tmp_path):
 
 
 def test_trajectory_never_asks_for_more_than_100_percent():
-    # The minimum step pushes the path past the target and past 100 %
+    # The minimum step pushed the path past 100 %
     assert re_target_trajectory(0.6, 1.0, 3, 0.3, 1.0) == pytest.approx([0.9, 1.0, 1.0])
 
 
@@ -195,15 +214,16 @@ def _gas_only_myopic(tmp_path, solve_status, re_achieved=1.0748):
     return out, captured
 
 
-def test_increment_bounds_follow_the_perfect_foresight_chain(tmp_path):
-    """Each year's RE-3 anchor was the share reached the year before. Above
+def test_the_share_reached_does_not_move_the_target(tmp_path):
+    """Each year's RE-3 floor started at the share reached the year before. Above
     100 % (Cuba: 107 % in 2027) the next master had to reach 108 % with a
     share capped at 1, and every later year was infeasible in presolve."""
     out, captured = _gas_only_myopic(tmp_path, lambda _: 1)
     assert out[0] is not None and len(captured) == 4
-    # No renewables: initial share 0, then one minimum step per year
-    assert [c["initial_re_penetration"] for c in captured] == pytest.approx(
-        [0.0, 0.01, 0.02, 0.03])
+    # No renewables: from 0 to 60 %, at most 10 points a year
+    assert [c["re_target_override"] for c in captured] == [
+        {(1, 1): pytest.approx(v)} for v in (0.1, 0.2, 0.3, 0.4)]
+    assert [c["initial_re_penetration"] for c in captured] == [0.0] * 4
 
 
 def test_max_increment_is_measured_from_the_share_achieved(tmp_path):
@@ -220,14 +240,6 @@ def test_max_increment_is_measured_from_the_share_achieved(tmp_path):
     (tmp_path / "over").mkdir()
     _, captured = _gas_only_myopic(tmp_path / "over", lambda _: 1)
     assert [c["re_share_anchor"] for c in captured][1:] == [[1.0]] * 3
-
-
-def test_myopic_re_anchor_stops_at_100_percent():
-    from esfex.runner import myopic_re_anchor
-
-    assert myopic_re_anchor(0.95, 0.02, 2) == pytest.approx(0.99)
-    assert myopic_re_anchor(0.95, 0.02, 3) == 1.0
-    assert myopic_re_anchor(1.07, 0.01, 0) == 1.0
 
 
 def _wind_island_myopic(tmp_path, max_inc):
