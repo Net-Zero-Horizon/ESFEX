@@ -612,3 +612,7 @@ def test_generators_declare_reserve_by_their_class(toy):
     assert by_fuel["Sun"] == {False} and by_fuel["Wind"] == {False}
     assert all(flags == {True} for fuel, flags in by_fuel.items() if fuel not in ("Sun", "Wind"))
     assert len(by_fuel) > 2
+    # So do the technologies the plan can build (one of each class at least)
+    techs = cfg["systems"]["Toy"]["technologies"]
+    assert {k: t["reservable"] for k, t in techs.items() if k in ("solar", "gas")} == {
+        "solar": False, "gas": True}

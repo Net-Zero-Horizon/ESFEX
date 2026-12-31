@@ -1075,6 +1075,17 @@ class TechnologyConfig(BaseModel):
     type: Literal["Renewable", "Non-renewable"]
     fuel: str
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reservable_by_class(cls, data):
+        """Not given, ``reservable`` is what the model gives the units built
+        of it: no reserve to a variable renewable (a technology has no
+        reservoir, so hydro is one)."""
+        if isinstance(data, dict) and "reservable" not in data:
+            variable = is_variable_renewable(data.get("type"), data.get("fuel"))
+            data = {**data, "reservable": not variable}
+        return data
+
     @field_validator("type", mode="before")
     @classmethod
     def _normalize_type(cls, v):
@@ -1132,7 +1143,10 @@ class TechnologyConfig(BaseModel):
     min_down: list[int] = Field(default_factory=lambda: [0], description="Min down time per node (hours)")
     frequency_hz: float = Field(default=50.0, gt=0, description="Operating frequency (Hz)")
     current_type: Literal["AC", "DC", "AC_DC"] = Field(default="AC", description="Current type")
-    reservable: bool = True
+    reservable: bool = Field(
+        default=True,
+        description="The units it builds hold reserve with their headroom. Not given: "
+        "false for a variable renewable (sun, wind, ocean, water), true for the others")
     decommissioning_cost: list[float] = Field(default_factory=lambda: [0.0], description="Decommissioning cost ($/MW)")
     risk_coefficient: list[float] = Field(
         default_factory=lambda: [1.0],

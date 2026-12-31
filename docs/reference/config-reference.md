@@ -791,7 +791,7 @@ Candidate generation technology for the master problem, under `technologies: {<k
 | `min_down` | list[int] | `[0]` | Min down time per node (hours) |
 | `frequency_hz` | float (> 0) | `50` | Operating frequency (Hz) |
 | `current_type` | `AC` \| `DC` \| `AC_DC` | `"AC"` | Current type |
-| `reservable` | bool | `true` | Can provide reserves (not a variable renewable technology: sun, wind, ocean, water) |
+| `reservable` | bool | by class | The units it builds hold reserve, in the master and in the dispatch. Not given: `false` for a variable renewable technology (sun, wind, ocean, water), `true` for the others. A variable renewable holds none whatever the key says |
 | `decommissioning_cost` | list[float] | `[0.0]` | Decommissioning cost per node ($/MW) |
 | `risk_coefficient` | list[float] | `[1.0]` | Per-node geographic risk derating (0-1), one value per node of the system. Reduces effective capacity credit to account for hazard exposure, in a plan with `planning_reserve: true`. The Risk Workbench's Apply writes it: \(1 - U\) of RISK-17b at each node's centroid, by the component type of the technology's fuel. |
 | `color` | str \| null | `null` | Display color hex code (e.g. '#FF0000') for results visualization |
@@ -828,7 +828,7 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `ramp_up` | list[float] | `[0.0]` | Ramp-up limit of the batteries it builds (fraction of the power built per hour; 0 = no limit), as [BatteryConfig](#batteryconfig) |
 | `ramp_down` | list[float] | `[0.0]` | Ramp-down limit, likewise |
 | `fixed_cost` | list[float] | `[0.0]` | Fixed O&M ($ per MW of power built per year), charged every year the build is in service, on the power built (not degraded) |
-| `reservable` | bool | `true` | The batteries it builds hold reserve in the dispatch (the master's candidate technologies hold none) |
+| `reservable` | bool | `true` | The batteries it builds hold reserve, in the master and in the dispatch |
 | `inter_period_linking` | bool | `true` | Whether the level of what it builds links the TSAM periods, as [BatteryConfig](#batteryconfig) |
 | `Availability` / `availability_file` | str \| null | `null` | Availability profile: factor on the charge and discharge power of what it builds, in the master and in the dispatch |
 | `color` | str \| null | `null` | Display color hex code (e.g. '#FF0000') for results visualization |

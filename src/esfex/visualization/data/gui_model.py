@@ -1079,11 +1079,13 @@ class GuiTechnology:
     eff_at_rated: float = 0.35
     eff_at_min: float = 0.25
     # The system's technologies or battery_technologies entry it stands for
-    # ("" = none), and that entry's lead_time and inter_period_linking
+    # ("" = none), and that entry's lead_time, inter_period_linking and
+    # reservable (the battery's when it stands for one of each)
     tech_key: str = ""
     battery_tech_key: str = ""
     lead_time: int = 0
     inter_period_linking: bool = True
+    reservable: bool = True
     # Investment cost/limit fields were removed: per-node × per-technology
     # investment is defined in the Investment Portfolio (the only path that
     # reaches the optimizer), not on the technology catalog entry.
