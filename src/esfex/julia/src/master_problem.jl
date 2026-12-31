@@ -2513,8 +2513,9 @@ not generation.
     system_day_renewable(…) = system_day_output(…, is_renewable_unit)
     system_day_generation(…) = system_day_output(…, all units)
 
-are the numerator and denominator of the RE share (`is_renewable_unit`), as
-the dispatch has them.
+are the numerator and, with the system's net imports
+(`system_net_imports`), the denominator of the RE share
+(`is_renewable_unit`), as the dispatch has them.
 """
 function system_day_output(ps_vars::PowerSystemVariables, tech_output,
                            input::MasterProblemInput, hours::Int, keep)
@@ -3141,19 +3142,21 @@ end
 
 """
     add_re_target_constraints!(model, vars, input, y_idx, targets, re_energy,
-                               re_generation, re_demand; scenario_idx=0) -> AffExpr
+                               re_supply, re_demand; scenario_idx=0) -> AffExpr
 
 Annual RE bounds of each system in year `y_idx`. With `re_energy[σ]` the
-system's renewable generation, `re_generation[σ]` its total generation
-(`system_day_generation`) and `re_demand[σ]` its demand over the
+system's renewable generation, `re_supply[σ]` its total generation
+(`system_day_generation`) and net imports (`system_net_imports`), and
+`re_demand[σ]` its demand over the
 representative days (or TSAM periods), each scaled to the year as its cost
 is (MWh/year), and `slack_re_target[(scenario_idx, σ, y_idx)]` the renewable
 energy missing (MWh/year):
 
-    re_energy[σ] + slack ≥ targets[(σ, y)] × re_generation[σ]   (re_target)
+    re_energy[σ] + slack ≥ targets[(σ, y)] × re_supply[σ]   (re_target)
 
 the RE-1 target or the RE-3 minimum-increment floor, whichever is higher
-(`calculate_target_ratios`), on the RE share (renewable over total generation: at 100 % no fossil unit
+(`calculate_target_ratios`), on the RE share (renewable over total
+generation and net imports: at 100 % no fossil unit of a system on its own
 runs); no row and no slack where that share is 0 (no target and no minimum
 increment). And the growth cap on the renewable share of demand
 (`add_re_growth_cap!`), measured from the same scenario's year before
@@ -3161,8 +3164,8 @@ increment). And the growth cap on the renewable share of demand
 a cloudy one, as over a dispatch window. Returns the cost of the slacks
 (`re_shortfall_penalty` and `re_cap_penalty` per MWh), which the caller adds
 to the year's operating cost (discounted and, in a stochastic master,
-weighted by the scenario's probability like it). The renewable and total
-generation and the demand are kept in `model.ext[:master_re]` for the actual
+weighted by the scenario's probability like it). The renewable generation,
+the supply and the demand are kept in `model.ext[:master_re]` for the actual
 share (`define_re_share!`, `master_re_shares`). A system without demand
 gets no constraint.
 """
@@ -3173,7 +3176,7 @@ function add_re_target_constraints!(
     y_idx::Int,
     targets::Dict{Tuple{Int,Int}, Float64},
     re_energy::Vector{AffExpr},
-    re_generation::Vector{AffExpr},
+    re_supply::Vector{AffExpr},
     re_demand::Vector{Float64};
     scenario_idx::Int = 0
 )::AffExpr
@@ -3184,7 +3187,7 @@ function add_re_target_constraints!(
         demand = re_demand[s]
         demand > 0 || continue
         add_to_expression!(cost, add_re_target_row!(model, vars, input, s, y_idx, targets,
-            re_energy[s], re_generation[s]; scenario_idx))
+            re_energy[s], re_supply[s]; scenario_idx))
         prev = get(record, (scenario_idx, s, y_idx - 1), nothing)
         # Last year's renewable generation as its own cap holds it, where it has one
         held = re_cap_held_energy(model, scenario_idx, s, y_idx - 1)
@@ -3193,17 +3196,17 @@ function add_re_target_constraints!(
                 (something(held, prev[1]), prev[3]), demand)
         add_to_expression!(cost, add_re_growth_cap!(model, input, s, y_idx, re_energy[s],
                                                     demand, allowance; scenario_idx))
-        record[(scenario_idx, s, y_idx)] = (re_energy[s], re_generation[s], demand)
+        record[(scenario_idx, s, y_idx)] = (re_energy[s], re_supply[s], demand)
     end
     return cost
 end
 
 """
-    add_re_target_row!(model, vars, input, s, y_idx, targets, energy, generation;
+    add_re_target_row!(model, vars, input, s, y_idx, targets, energy, supply;
                        scenario_idx=0) -> AffExpr
 
 The RE target row of system `s` in year `y_idx` (`add_re_target_constraints!`):
-`energy + slack ≥ targets[(s, y_idx)] × generation`, with the slack kept in
+`energy + slack ≥ targets[(s, y_idx)] × supply`, with the slack kept in
 `vars.slack_re_target`. A share of 0 asks nothing (no target, no minimum
 increment): no row and no slack, as a policy that is switched off. Returns
 the slack's cost (`re_shortfall_penalty` per MWh). The row holds every
@@ -3212,14 +3215,14 @@ generation variable of the year.
 function add_re_target_row!(model::Model, vars::MasterProblemVariables,
                             input::MasterProblemInput, s::Int, y_idx::Int,
                             targets::Dict{Tuple{Int,Int}, Float64},
-                            energy::AffExpr, generation::AffExpr; scenario_idx::Int = 0)
+                            energy::AffExpr, supply::AffExpr; scenario_idx::Int = 0)
     cost = AffExpr(0.0)
     required = targets[(s, y_idx)]
     required > 0 || return cost
     tag = scenario_idx > 0 ? "_sc$(scenario_idx)" : ""
     slack = @variable(model, lower_bound = 0, base_name = "slack_re$(tag)_s$(s)_y$(y_idx)")
     vars.slack_re_target[(scenario_idx, s, y_idx)] = slack
-    @constraint(model, energy + slack >= required * generation,
+    @constraint(model, energy + slack >= required * supply,
         base_name = "re_target$(tag)_s$(s)_y$(y_idx)")
     add_to_expression!(cost,
         re_shortfall_penalty(input, system_node(input, s)), slack)
@@ -3235,7 +3238,8 @@ generation over its demand, both scaled to the year; in a stochastic master
 the probability-weighted generation over the weighted demand. It carries a
 year's renewable generation to the next year's growth cap
 (`re_cap_prev_allowance`, the Benders copies); the RE share itself is
-renewable over total generation (`master_re_shares`). A system-year without
+renewable over total generation and net imports (`master_re_shares`). A
+system-year without
 demand gets 0, and so does every one in a master without representative
 days, which has no operation.
 
@@ -5768,7 +5772,7 @@ function add_representative_days_validation!(
                 scenario_idx=scenario_idx))
         push!(vars.operational_costs[y_idx],
             add_re_target_constraints!(model, vars, input, y_idx, targets,
-                year.re_energy, year.re_generation, year.re_demand;
+                year.re_energy, year.re_supply, year.re_demand;
                 scenario_idx=scenario_idx))
     end
 end
@@ -5786,7 +5790,7 @@ and its cost scaled to the year, which starts `vars.operational_costs[y_idx]`.
 `re_cap_exemption`.
 
 Returns what the year's own rows are written on, each scaled to the year:
-`co2` (per budget group), `re_energy`, `re_generation` and `re_demand` (per
+`co2` (per budget group), `re_energy`, `re_supply` and `re_demand` (per
 system), `curtailment` (`CurtailmentYear`) and `day_spends` (the days' money,
 for `budget_scope: total`).
 
@@ -5804,10 +5808,10 @@ function add_year_days!(model::Model, vars::MasterProblemVariables,
     vars.operational_costs[y_idx] = AffExpr[]
     day_spends = AffExpr[]   # the days' money, for budget_scope: total
     annual_co2 = [AffExpr(0.0) for _ in input.co2_budget_groups]
-    # Each system's renewable and total generation and demand, scaled
-    # to the year
+    # Each system's renewable generation, supply (its generation and net
+    # imports) and demand, scaled to the year
     re_energy = [AffExpr(0.0) for _ in master_systems(input)]
-    re_generation = [AffExpr(0.0) for _ in re_energy]
+    re_supply = [AffExpr(0.0) for _ in re_energy]
     re_demand = zeros(length(re_energy))
     curt_year = CurtailmentYear()
 
@@ -5853,23 +5857,23 @@ function add_year_days!(model::Model, vars::MasterProblemVariables,
         for (k, e) in enumerate(day_co2_by_group(ps_vars, tech_output, input, hours))
             add_to_expression!(annual_co2[k], e, scale)
         end
-        add_day_re!(re_energy, re_generation, re_demand, ps_vars, tech_output, input, y_idx,
+        add_day_re!(re_energy, re_supply, re_demand, ps_vars, tech_output, input, y_idx,
                     start_hour, hours, scale)
     end
-    return (co2 = annual_co2, re_energy = re_energy, re_generation = re_generation,
+    return (co2 = annual_co2, re_energy = re_energy, re_supply = re_supply,
             re_demand = re_demand, curtailment = curt_year, day_spends = day_spends)
 end
 
 """
-    add_day_re!(re_energy, re_generation, re_demand, ps_vars, tech_output, input,
+    add_day_re!(re_energy, re_supply, re_demand, ps_vars, tech_output, input,
                 y_idx, start_hour, hours, scale)
 
 Add a representative day's (or TSAM period's) renewable generation
-(`system_day_renewable`), total generation (`system_day_generation`) and
-demand (`system_day_demand`) per system, × `scale` (step length × the days
+(`system_day_renewable`), supply (`system_day_generation` and
+`system_net_imports`) and demand (`system_day_demand`) per system, × `scale` (step length × the days
 it stands for), to the year's.
 """
-function add_day_re!(re_energy::Vector{AffExpr}, re_generation::Vector{AffExpr},
+function add_day_re!(re_energy::Vector{AffExpr}, re_supply::Vector{AffExpr},
                      re_demand::Vector{Float64},
                      ps_vars::PowerSystemVariables, tech_output,
                      input::MasterProblemInput, y_idx::Int, start_hour::Int,
@@ -5878,7 +5882,11 @@ function add_day_re!(re_energy::Vector{AffExpr}, re_generation::Vector{AffExpr},
         add_to_expression!(re_energy[s], e, scale)
     end
     for (s, e) in enumerate(system_day_generation(ps_vars, tech_output, input, hours))
-        add_to_expression!(re_generation[s], e, scale)
+        add_to_expression!(re_supply[s], e, scale)
+    end
+    for (s, e) in enumerate(system_net_imports(ps_vars, master_bus_systems(input),
+                                               length(re_supply), 1:hours))
+        add_to_expression!(re_supply[s], scale, e)
     end
     re_demand .+= scale .* system_day_demand(input, y_idx, start_hour, hours)
     return nothing
@@ -6067,7 +6075,7 @@ function add_tsam_periods_validation!(
         day_spends = AffExpr[]   # the days' money, for budget_scope: total
         annual_co2 = [AffExpr(0.0) for _ in input.co2_budget_groups]
         re_energy = [AffExpr(0.0) for _ in master_systems(input)]
-        re_generation = [AffExpr(0.0) for _ in re_energy]
+        re_supply = [AffExpr(0.0) for _ in re_energy]
         re_demand = zeros(length(re_energy))
         curt_year = CurtailmentYear()
 
@@ -6236,7 +6244,7 @@ function add_tsam_periods_validation!(
             for (i, e) in enumerate(day_co2_by_group(ps_vars, tech_output, input, hours))
                 add_to_expression!(annual_co2[i], e, tres * weight)
             end
-            add_day_re!(re_energy, re_generation, re_demand, ps_vars, tech_output, input, y_idx,
+            add_day_re!(re_energy, re_supply, re_demand, ps_vars, tech_output, input, y_idx,
                         start_hour, hours, tres * weight)
         end
 
@@ -6315,7 +6323,7 @@ function add_tsam_periods_validation!(
                 scenario_idx=scenario_idx))
         push!(vars.operational_costs[y_idx],
             add_re_target_constraints!(model, vars, input, y_idx, targets,
-                re_energy, re_generation, re_demand; scenario_idx=scenario_idx))
+                re_energy, re_supply, re_demand; scenario_idx=scenario_idx))
     end
 end
 
@@ -6817,11 +6825,12 @@ annuity_costs(result::MasterProblemResult, num_years::Int) =
 """
     master_re_energy(model, vars, input; val = value) -> Dict{Tuple{Int,Int}, Tuple{Float64, Float64}}
 
-Renewable and total generation (MWh/year) per (system, year) in the solved
+Renewable generation and supply (total generation and net imports, MWh/year)
+per (system, year) in the solved
 master, from its representative days (`model.ext[:master_re]`, kept by
 `add_re_target_constraints!`); the probability-weighted mean over the
 scenarios in a stochastic master. Without representative days a system's
-year counts its ratio `re_energy_ratio` over a unit generation: the Benders
+year counts its ratio `re_energy_ratio` over a unit supply: the Benders
 master's variable, 0 in a master built without them.
 """
 function master_re_energy(model::Model, vars::MasterProblemVariables,
@@ -6835,10 +6844,10 @@ function master_re_energy(model::Model, vars::MasterProblemVariables,
         return out
     end
     scenarios = get(model.ext, :master_scenarios, nothing)
-    for ((k, s, y), (energy, generation, _)) in record
+    for ((k, s, y), (energy, supply, _)) in record
         p = k == 0 || scenarios === nothing ? 1.0 : scenarios[k].probability
         e0, g0 = get(out, (s, y), (0.0, 0.0))
-        out[(s, y)] = (e0 + p * val(energy), g0 + p * val(generation))
+        out[(s, y)] = (e0 + p * val(energy), g0 + p * val(supply))
     end
     return out
 end
@@ -6846,10 +6855,11 @@ end
 """
     master_re_shares(input, re_energy) -> (by_year, by_system)
 
-Achieved RE share from the renewable and total generation per (system,
+Achieved RE share from the renewable generation and supply per (system,
 year) `re_energy` (`master_re_energy`): per year over all systems
-(Σ renewable / Σ generation, energy-weighted) and per system name. A year
-without generation reports 0.
+(Σ renewable / Σ supply, which is their total generation: what one system
+takes another sends) and per system name, where one that sends out more than
+its fossil generation passes 100 %. A year without supply reports 0.
 """
 function master_re_shares(input::MasterProblemInput,
                           re_energy::AbstractDict{Tuple{Int,Int}, Tuple{Float64, Float64}})

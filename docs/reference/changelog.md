@@ -281,6 +281,20 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **A system linked to others counts its net imports in its renewable
+  share.** The renewable target of each system asked for a share of the
+  system's own generation, so importing brought it closer to the target,
+  whatever the import was made from. The plan (Benders included) and the
+  dispatch now ask for a share of its generation plus what it imports from
+  the other systems less what it exports to them, as in the renewable share
+  of electricity Eurostat reports, and the share reported per system is
+  measured the same way. In a one-year plan of two systems with 231 nodes
+  joined by a 2,000 MW link, one of them with a 59 % target, that system
+  imported about 2 TWh to meet it; it now exports 17.5 TWh and meets it with
+  its own renewables, in the same time (349 and 352 s). At 100 %, a system
+  may burn fossil fuel up to what it exports, and one that imports more than
+  it exports does not reach the target even with renewable imports. **Runs
+  of systems without a link between them, or of one system, do not change.**
 - **The plan uses the dispatch's network.** The master merged the buses of
   each node into one: the transformers and converters inside a node did not
   limit it, and the lines of a pair of nodes were one line. It now solves on

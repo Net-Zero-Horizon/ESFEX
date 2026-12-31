@@ -1484,6 +1484,74 @@ import Clarabel
             @test ESFEX.re_shortfall_penalty(250.0) == 250.0
         end
 
+        @testset "RE target: what a system imports counts in its share" begin
+            # A has 40 MW of PV and gas for 100 MW of load, B gas for 100 MW,
+            # and a 50 MW line joins them. On A's own generation alone, B's
+            # gas took A closer to its target: 50 MW of it met 80 % (40 of
+            # 50 MW). Whatever A imports, it uses 100 MW and is 40 MW short.
+            H = 4
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            joined = [0.0 50.0; 50.0 0.0]
+            line(r) = TransmissionLineData("tie", 1, 2, 50.0, 0.1, r, 0.0, 100.0, 220.0, 1,
+                                           50.0, "AC")
+            function solve(targets; pv = 40.0, gas_a = 100.0, flow = "dcopf", solver = "highs",
+                           loss_model = "none", r = 0.0, ranges = Tuple{Int, Int}[])
+                net = NetworkConfig(2, 2, buses, [1, 2], joined, zeros(2, 2), 100.0, 0.4, 220.0,
+                                    0.6, 1, [0.0, 0.0], [0.0, 0.0], [line(r)], TransformerData[],
+                                    ACDCConverterData[], FrequencyConverterData[], 0.1)
+                units = [mkgen("PV", "Renewable", "Sun", [pv, 0.0], [0.0, 0.0], ones(H, 2);
+                               nb = 2, H = H),
+                         mkgen("Gas", "Non-renewable", "Gas", [gas_a, 200.0], [30.0, 50.0],
+                               ones(H, 2); nb = 2, H = H)]
+                inp = PowerSystemInput(name = "tie", year = 2025, network = net,
+                    generators = units, batteries = BatteryConfig[], demand = fill(100.0, H, 2),
+                    temporal = TemporalConfig(H, 1, H, 0, H, H, 1, 1, 1),
+                    re_penetration_targets = targets, re_target_ranges = ranges,
+                    co2_budget_groups = [CO2BudgetGroup("A", [1], Inf, 0.0),
+                                         CO2BudgetGroup("B", [2], Inf, 0.0)],
+                    loss_of_load_penalty = 1000.0, fre_penetration_penalty = 100.0,
+                    reserve_static_default_ratio = 0.0, loss_model = loss_model,
+                    power_flow_mode = flow, mode = "economic_dispatch", solver_name = solver,
+                    verbose = false)
+                m, v = create_power_system(inp)
+                optimize!(m)
+                @test string(ESFEX.termination_status(m)) in ("OPTIMAL", "LOCALLY_SOLVED")
+                res = extract_solution(m, v, inp)
+                return (m = m, v = v, res = res, short = value.(v.re_target_shortfall[1]),
+                        flow = only(values(res.power_flow)))
+            end
+            base = solve([0.8, 0.0])
+            @test base.short ≈ [40.0 * H] rtol = 1e-6
+            # A's gas is the cheaper one: it goes to B although A misses its target
+            @test base.flow ≈ fill(40.0, H) rtol = 1e-6
+            # Fossil generation for export does not count against A at 100 %
+            full = solve([1.0, 0.0]; pv = 100.0)
+            @test full.short ≈ [0.0] atol = 1e-6
+            @test full.flow ≈ fill(50.0, H) rtol = 1e-6
+            @test sum(full.res.gen_output[2, 1, :]) ≈ 50.0 * H rtol = 1e-6
+            # A row per stretch of steps takes the imports of its own steps
+            parts = solve([0.8, 0.0]; ranges = [(1, 3), (3, 4)])
+            @test parts.short ≈ [120.0, 80.0] rtol = 1e-6
+            # Each system bears half of the line's loss, and the net imports add up to zero
+            lossy = solve([0.8, 0.0]; loss_model = "pwl", r = 0.01, gas_a = 30.0)
+            used = 100.0 * H + 0.5 * lossy.res.total_losses
+            @test lossy.res.total_losses > 0.1
+            @test only(lossy.short) ≈ 0.8 * used - 40.0 * H rtol = 1e-6
+            nets = ESFEX.system_net_imports(lossy.v, [1, 2], 2, 1:H)
+            @test value(nets[1]) ≈ 30.0 * H + 0.5 * lossy.res.total_losses rtol = 1e-6
+            @test value(nets[1] + nets[2]) ≈ 0.0 atol = 1e-6
+            # A system on its own: the row it had
+            @test all(iszero, ESFEX.system_net_imports(lossy.v, [1, 1], 1, 1:H))
+            # The AC formulations, relaxed and exact
+            for (mode, solver) in (("acopf_soc", "clarabel"), ("acopf_polar", "ipopt"),
+                                   ("acopf_rect", "ipopt"))
+                ac = solve([0.8, 0.0]; flow = mode, solver = solver, r = 0.01, gas_a = 30.0)
+                used = 100.0 * H + 0.5 * ac.res.total_losses
+                @test only(ac.short) ≈ 0.8 * used - 40.0 * H rtol = 1e-4
+            end
+        end
+
         @testset "each system of a merged run keeps its prices" begin
             # Two systems apart. Both got the highest penalty of the two, and
             # the last one's data of each fuel.
@@ -2314,6 +2382,57 @@ import Clarabel
                                            verbose_benders = false)
             @test br.objective ≈ objective_value(m) rtol = 1e-6
             @test br.solution.re_penetration_by_system["B"] ≈ [0.04, 0.08, 0.12] atol = 1e-4
+        end
+
+        @testset "RE target of the master: what a system imports counts in its share" begin
+            # Two systems of 50 MW joined by a 30 MW line; B's gas is the
+            # cheaper one. A must reach 60 % and can build PV at a cost below
+            # the shortfall's. On its own generation alone, A imported 30 MW
+            # of B's gas and 12 MW of PV made 60 % of the 20 MW left.
+            Hy = 8760
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "PQ", "mixed", 1.0)]
+            tie = TransmissionLineData("tie", 1, 2, 30.0, 0.1, 0.0, 0.0, 100.0, 220.0, 1,
+                                       50.0, "AC")
+            net = NetworkConfig(2, 2, buses, [1, 2], [0.0 30.0; 30.0 0.0], zeros(2, 2), 100.0,
+                0.4, 220.0, 0.6, 1, [0.0, 0.0], [0.0, 0.0], [tie],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0], [30.0, 10.0],
+                        ones(Hy, 2); nb = 2, H = Hy)
+            o = [0.0, 0.0]
+            pv = TechnologyConfig("PV", "Renewable", "Sun", [5.0e6, 5.0e6], [500.0, 0.0],
+                                  ones(Hy, 2), [1.0, 1.0], [1.0, 1.0], [1.0, 1.0], [1.0, 1.0],
+                                  o, o, o, o, o, o, o, o, [25.0, 25.0], o, o, 50.0, "AC", false,
+                                  [1.0, 1.0])
+            inp = MasterProblemInput(; years = [2025], network = net,
+                generators = [gas], batteries = BatteryConfig[], technologies = [pv],
+                base_demand = fill(50.0, Hy, 2),
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                min_re_increment = 0.0, max_re_increment = 1.0,
+                system_node_ranges = [SystemNodeRange("A", 1, 1, 0.0, 0.6, 0.0, 1.0),
+                                      SystemNodeRange("B", 2, 1, 0.0, 0.0, 0.0, 1.0)],
+                representative_days_per_year = 2, min_day_separation = 1,
+                reserve_static_default_ratio = 0.0, max_curtailment_ratio = 0.05,
+                fre_penetration_loss_penalty = 1000.0, loss_of_load_penalty = 1.0e4,
+                loss_model = "none", verbose = false)
+            m, v, _ = create_master_problem(inp; use_representative_days = true)
+            ESFEX.set_silent(m)
+            optimize!(m)
+            @test string(termination_status(m)) == "OPTIMAL"
+            res = extract_master_solution(m, v, inp)
+            # 60 % of the 50 MW A uses, its imports included
+            @test res.re_penetration_by_system["A"] ≈ [0.6] atol = 1e-6
+            energy, supply, demand = m.ext[:master_re][(0, 1, 1)]
+            @test value(energy) ≈ 30.0 * Hy rtol = 1e-6
+            @test value(supply) ≈ 50.0 * Hy rtol = 1e-6
+            @test demand ≈ 50.0 * Hy rtol = 1e-6
+            # Over both systems the imports cancel: renewable over generation
+            @test res.re_penetration_by_year ≈ [0.3] atol = 1e-6
+            # Benders: the same plan and cost
+            br = run_benders_decomposition(inp; max_iterations = 60, tolerance = 1e-7,
+                                           verbose_benders = false)
+            @test br.objective ≈ objective_value(m) rtol = 1e-6
+            @test br.solution.re_penetration_by_system["A"] ≈ [0.6] atol = 1e-4
         end
 
         @testset "master diagnostics: binding constraints, duals, paid slacks" begin

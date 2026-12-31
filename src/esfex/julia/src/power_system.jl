@@ -193,9 +193,11 @@ function create_power_system(input::PowerSystemInput; custom_constraints=nothing
     add_curtailment_constraints!(model, vars, input)
     t_curtailment = time() - t0
 
-    # Add policy constraints
+    # Add policy constraints. The RE target of a system of several counts what
+    # it takes from the others: its row waits for the flows
     t0 = time()
-    add_renewable_constraint!(model, vars, input)
+    several_systems = length(re_target_groups(input)) > 1
+    several_systems || add_renewable_constraint!(model, vars, input)
     add_co2_emissions_definition!(model, vars, input)  # CO2 emissions per node and step (expressions)
     add_co2_constraint!(model, vars, input)
     t_policy = time() - t0
@@ -232,6 +234,7 @@ function create_power_system(input::PowerSystemInput; custom_constraints=nothing
         add_converter_constraints!(model, vars, input)
         add_demand_constraints!(model, vars, input)
     end
+    several_systems && add_renewable_constraint!(model, vars, input)
     t_power_flow = time() - t0
 
     # Converter variables exist now (every power-flow path above creates them)
@@ -3122,9 +3125,11 @@ Add the renewable energy penetration target over the window, one row per
 system with a target (`re_target_groups`: one system, or each system of a
 merged multi-system run with its own target, as in the master):
 
-  system_RE + shortfall >= target * system_generation
+  system_RE + shortfall >= target * (system_generation + net_imports)
 
-over the generators at the system's nodes. With `input.re_target_ranges`
+over the generators at the system's nodes, with what the system takes from
+the others less what it sends them (`system_net_imports`; 0 for a system on
+its own). With `input.re_target_ranges`
 there is a row, with its own shortfall, over each of those stretches of
 steps instead (`re_target_periods`; they may overlap): the year's mid-term
 run, whose model is the whole year, holds the target over the steps of each
@@ -3132,8 +3137,10 @@ rolling window, look-ahead included, as the windows will. So what the
 windows take from its schedule (the reservoir levels, the energy of the RE
 growth cap) leaves no window less renewable energy than its own target row
 asks for. The RE share is renewable
-generation over total generation (`is_renewable_unit`, as every RE share of
-the model): at a 100 % target no fossil unit runs. Battery discharge is
+generation over total generation and net imports (`is_renewable_unit`, as
+every RE share of the model): at a 100 % target no fossil unit of a system on
+its own runs. On its own generation alone, a system came closer to its target
+by importing, whatever the import was made from. Battery discharge is
 neither: batteries may charge from fossil sources, so crediting discharge
 would let storage game the target. The shortfall (`vars.re_target_shortfall`,
 MWh over the window) is a penalised slack so the target can never make the
@@ -3158,13 +3165,19 @@ function add_renewable_constraint!(model, vars::PowerSystemVariables, input)
     tres = input.temporal.resolution_hours > 0 ? input.temporal.resolution_hours : 1
 
     periods = re_target_periods(input)
+    system_of = zeros(Int, input.network.num_buses)
+    for (k, grp) in enumerate(groups), b in eachindex(system_of)
+        b2n[b] in grp.nodes && (system_of[b] = k)
+    end
+    imports = per_system ?
+        [system_net_imports(vars, system_of, length(groups), steps) for steps in periods] : []
     for (k, grp) in enumerate(groups)
         haskey(vars.re_target_shortfall, k) || continue
         in_group = Set(grp.nodes)
         name = per_system ? "re_penetration_target[$(grp.name)]" : "re_penetration_target"
 
         for (p, steps) in enumerate(periods)
-            # The system's RE and total generation over the period
+            # The system's RE and total generation over the period (MWh)
             total_re = AffExpr(0.0)
             total_gen = AffExpr(0.0)
             for g in 1:n_gen
@@ -3181,8 +3194,9 @@ function add_renewable_constraint!(model, vars::PowerSystemVariables, input)
             # NOTE: Battery discharge does NOT count toward RE — batteries may charge
             # from fossil sources, so counting discharge as RE would game the constraint.
 
+            supply = per_system ? total_gen + tres * imports[p][k] : total_gen
             @constraint(model,
-                total_re + vars.re_target_shortfall[k][p] >= grp.target * total_gen,
+                total_re + vars.re_target_shortfall[k][p] >= grp.target * supply,
                 base_name = p == 1 ? name : "$(name)_p$(p)")
         end
     end
