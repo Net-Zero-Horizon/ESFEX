@@ -260,9 +260,19 @@ Warning: Master problem: the solve ended OTHER_ERROR (kHighsModelStatusUnknown) 
 Master problem: solve with the fallback method OPTIMAL
 ```
 
-It is the rule of HiGHS's own solver selection: when HiGHS picks the interior point by itself and it ends in an error, with an unknown status or without telling unbounded from infeasible, the simplex follows. The same three endings start the solve with the simplex here (`OTHER_ERROR`, `NUMERICAL_ERROR`, `INFEASIBLE_OR_UNBOUNDED`); a master that ends optimal, infeasible, unbounded or at a limit is not solved again. The simplex gives a vertex solution, and on a large master it can take far longer than the interior point did (the table above), within `solver.time_limit`. A method written in the configuration is the user's choice and no other follows it: its status stands.
+It is the rule of HiGHS's own solver selection: when HiGHS picks the interior point by itself and it ends in an error, with an unknown status or without telling unbounded from infeasible, the simplex follows. The same endings start the solve with the simplex here (`OTHER_ERROR`, `NUMERICAL_ERROR`, `INFEASIBLE_OR_UNBOUNDED`); a master that ends optimal, infeasible, unbounded or at a limit is not solved again. The simplex gives a vertex solution, and on a large master it can take far longer than the interior point did (the table above), within `solver.time_limit`. A method written in the configuration is the user's choice and no other follows it: its status stands.
 
-**Gurobi.** Set barrier without crossover for the master:
+**Gurobi.** A monolithic master whose configuration sets no LP method is solved by barrier without crossover (`method: barrier`, `crossover: off`). The dispatch windows keep Gurobi's own choice, and so does Benders for its master and subproblems. The log says it once: `Master LP method: Gurobi's barrier, without crossover`. For an LP Gurobi's own choice (`method: auto`) is the concurrent optimizer: barrier shares the threads with the simplex, and a crossover follows it. Masters of a 136-node case (Gurobi 13, 8 threads; time of the whole master solve, reading its solution included):
+
+| Master | `method: auto` | Barrier, crossover off |
+|--------|----------------|------------------------|
+| 1 year | 7.4 s | 4.3 s |
+| 5 years | 52 s | 32 s |
+| 10 years | 280 s | 89 s |
+
+The objectives agree within 2 × 10⁻⁶. On a 26-year master of 2.7 million variables (10 threads, the solver alone) barrier takes 193 s; with `method: auto` barrier ended at 210 s, and the crossover and the simplex after it had not ended at 2,005 s.
+
+A method written in the configuration stands, as with HiGHS: `method` (or Gurobi's own `Method`) in `master_problem.solver_options` or in `solver.options`; `auto` (`-1`) sets none, since the Studio writes it in every Gurobi project. With no method set, a `crossover` of `solver.options` does not reach the master, and one in `master_problem.solver_options` does. To have Gurobi's concurrent optimizer, or a vertex solution, in the master:
 
 ```yaml
 solver:
@@ -271,11 +281,14 @@ solver:
   time_limit: 21600
 master_problem:
   solver_options:
-    Method: 2        # barrier (method: barrier)
-    Crossover: 0     # no crossover (crossover: off)
+    method: concurrent   # barrier and simplex side by side, with crossover
+    # or keep the barrier and add its crossover:
+    # crossover: auto
 ```
 
-Without crossover the solution is the barrier's interior point, accurate to `bar_conv_tol` (default 1e-8): investments and costs are reliable, but the solution is not a vertex, so more units can be partly built or dispatched than in a simplex solution. Keep `method: auto` (concurrent) when you need a vertex solution or when barrier struggles numerically.
+Without crossover the solution is the barrier's interior point, accurate to `bar_conv_tol` (default 1e-8): investments and costs are reliable, but the solution is not a vertex, so more units can be partly built or dispatched than in a simplex solution. Until barrier ends there is no plan to use if `solver.time_limit` stops it.
+
+A master that barrier does not decide is first solved once more with the homogeneous algorithm, as any Gurobi master ([Numerical Trouble in a Master Problem](#numerical-trouble-in-a-master-problem)). If ESFEX chose the method and the master is still undecided (`NUMERICAL_ERROR`, `LOCALLY_SOLVED` or `INFEASIBLE_OR_UNBOUNDED`), it is solved again from the start with Gurobi's own choice and its crossover, with a WARNING.
 
 `solver.options` apply to every solve of the run, the dispatch windows too, where the default method is often faster on the small window LPs. `master_problem.solver_options` apply to the master solves only (monolithic, TSAM, stochastic, MGA, myopic, the NPV-retirement re-solves, and the Benders master and subproblems), merged over `solver.options`: a key in both takes the master's value, the other keys of `solver.options` still apply. The dispatch windows keep `solver.options`. `name`, `threads`, `time_limit`, `gap` and `verbose` are shared.
 
@@ -339,7 +352,7 @@ Without crossover the solution is not a vertex. Values that are zero in a simple
 
 Each solver exposes tunable parameters through the `options` dictionary. The tables list the options the Studio offers; the key in the first column is what you write in `options`.
 
-**Method-specific options.** Some options apply to some LP algorithms only (column *Applies when*, or the *Method-specific* line under a table). With another method selected, the option is dropped with a warning in the log (once per run). With the method on the solver's own choice (`choose` in HiGHS, `auto` in the others) the option is passed when that column or line lists it, and takes effect if the solver runs that algorithm: `simplex_scale_strategy` applies to the dispatch under `choose`, and is dropped with `solver_method: ipm`. The monolithic master runs `ipm` unless a method is set, so it takes no simplex option. The method may be written as its name (`method: barrier`) or, as the Studio saves it, as the solver's value (`Method: 2`).
+**Method-specific options.** Some options apply to some LP algorithms only (column *Applies when*, or the *Method-specific* line under a table). With another method selected, the option is dropped with a warning in the log (once per run). With the method on the solver's own choice (`choose` in HiGHS, `auto` in the others) the option is passed when that column or line lists it, and takes effect if the solver runs that algorithm: `simplex_scale_strategy` applies to the dispatch under `choose`, and is dropped with `solver_method: ipm`. The monolithic master runs `ipm` (HiGHS) or `barrier` (Gurobi) unless a method is set, so it takes no simplex option. The method may be written as its name (`method: barrier`) or, as the Studio saves it, as the solver's value (`Method: 2`).
 
 Keys that are not in any table are passed to the solver unchanged, so any native solver parameter can be set. Keys that belong to another solver's table are dropped with a warning (this keeps a Gurobi option from breaking a HiGHS run after `-s highs`).
 
@@ -379,7 +392,7 @@ When `solver_method: simplex` is set, ESFEX also turns crossover off. With no me
 
 Method-specific: `crossover` and `bar_conv_tol` need `method: auto`, `barrier` or `concurrent`; `iteration_limit` needs `method: auto`, `primal_simplex`, `dual_simplex` or `concurrent`.
 
-With `method: auto`, Gurobi solves an LP with its concurrent optimizer: barrier and simplex run side by side and share the threads, and `crossover: off` only applies if barrier finishes first. With `crossover: off` and `method: auto` the log recommends `method: barrier` (once per run). See [Large LP master problems](#large-lp-master-problems).
+With `method: auto`, Gurobi solves an LP with its concurrent optimizer: barrier and simplex run side by side and share the threads, and `crossover: off` only applies if barrier finishes first. With `crossover: off` and `method: auto` the log recommends `method: barrier` (once per run). The monolithic master runs barrier without crossover unless a method is set. See [Large LP master problems](#large-lp-master-problems).
 
 ### CPLEX Options
 

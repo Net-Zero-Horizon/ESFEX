@@ -2709,7 +2709,7 @@ import Clarabel
             end
             @test ESFEX.undecided(m) == false
             for st in (ESFEX.MOI.OTHER_ERROR, ESFEX.MOI.NUMERICAL_ERROR,
-                       ESFEX.MOI.INFEASIBLE_OR_UNBOUNDED)
+                       ESFEX.MOI.LOCALLY_SOLVED, ESFEX.MOI.INFEASIBLE_OR_UNBOUNDED)
                 # The method is ESFEX's: the fallback solves, and is set back
                 m.ext[:method_fallback] = fallback
                 @test solve(ends(st), (ok,)) == ESFEX.MOI.OPTIMAL
@@ -12541,6 +12541,14 @@ import Clarabel
                 ESFEX.JuMP.set_attribute(m2, "solver", "hipo")
                 ESFEX.use_alternative_method!(m2)
                 @test ESFEX.JuMP.get_attribute(m2, "solver") == "hipo"
+                # Another solver's alternatives keep the master's method, and
+                # its fallback stays the fallback (Gurobi's barrier)
+                MU = ESFEX.MOI.Utilities
+                m3 = ESFEX.JuMP.Model(() -> MU.MockOptimizer(
+                    MU.UniversalFallback(MU.Model{Float64}())))
+                m3.ext[:method_fallback] = Dict{String, Any}("Method" => -1)
+                ESFEX.use_alternative_method!(m3)
+                @test m3.ext[:method_fallback] == Dict{String, Any}("Method" => -1)
             end
             mga = ESFEX.run_mga_spores(inp; num_alternatives = 2, slack_fraction = 0.10)
             @test length(mga.alternatives) == 3

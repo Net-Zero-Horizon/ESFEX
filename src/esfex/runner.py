@@ -5385,11 +5385,14 @@ class Orchestrator:
                         f"and the configured solver, {self.config.solver.name}, is one "
                         "only the AC formulations of the dispatch take; solver.options "
                         "are not passed to it, master_problem.solver_options are")
-        if master_default_method(self.config):
-            logger.info("Master LP method: HiGHS interior point on the augmented system, "
-                        "without crossover (no method is set; solver.options or "
-                        "master_problem.solver_options set another); the simplex "
-                        "solves a master it does not decide")
+        default = master_default_method(self.config)
+        if default:
+            name, after = (("Gurobi's barrier", "Gurobi's own choice")
+                           if "Method" in default else
+                           ("HiGHS interior point on the augmented system", "the simplex"))
+            logger.info(f"Master LP method: {name}, without crossover (no method is "
+                        "set; solver.options or master_problem.solver_options set "
+                        f"another); {after} solves a master it does not decide")
 
         from esfex.bridge.adapters import life_extension_summary
         ends = life_extension_summary(self.master_system, len(years_range))

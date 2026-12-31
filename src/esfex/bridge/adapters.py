@@ -7,7 +7,7 @@ delegating to Julia implementations.
 
 import logging
 import re
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -302,6 +302,34 @@ HIGHS_MASTER_METHOD = {"solver": "ipm", "hipo_system": "augmented", "run_crossov
 # it; IPX alone solves two of them and the dual simplex the third.
 HIGHS_MASTER_FALLBACK = {"solver": "simplex"}
 
+# The same for Gurobi: its barrier, without crossover. Gurobi's own choice for
+# an LP is the concurrent optimizer: barrier and the simplex share the
+# threads, and when barrier ends first its crossover follows. On a 26-year
+# master of 2.7 million columns barrier alone ends in 193 s; under Gurobi's
+# choice barrier ended at 210 s and the crossover and the simplex after it had
+# not ended at 2,005 s. A whole master solve of 10 years: 89 s against 280 s.
+GUROBI_MASTER_METHOD = {"Method": 2, "Crossover": 0}
+
+# What solves that master when neither the barrier nor its homogeneous
+# algorithm (the retry of every Gurobi master) decides it: Gurobi's own
+# choice, with crossover.
+GUROBI_MASTER_FALLBACK = {"Method": -1, "Crossover": -1}
+
+
+class _MasterMethod(NamedTuple):
+    attr: str                 # the solver's option that sets the LP method
+    unset: tuple[str, ...]    # its values that leave the choice to the solver
+    method: dict
+    fallback: dict
+
+
+_MASTER_METHODS = {
+    "highs": _MasterMethod("solver", ("", "choose", "none"),
+                           HIGHS_MASTER_METHOD, HIGHS_MASTER_FALLBACK),
+    "gurobi": _MasterMethod("Method", ("", "auto", "-1", "none"),
+                            GUROBI_MASTER_METHOD, GUROBI_MASTER_FALLBACK),
+}
+
 
 def _option_attrs(solver_name: str) -> dict[str, str]:
     """Each known option of *solver_name*, by its Studio key and by the
@@ -329,38 +357,44 @@ def _master_solver(esfex_config: Any) -> Any:
 
 
 def master_default_method(esfex_config: Any, method: Optional[str] = None) -> dict:
-    """:data:`HIGHS_MASTER_METHOD` when it applies, else ``{}``: the solver is
-    HiGHS, the master is monolithic (Benders keeps the solver's own choice
-    for its master and subproblems) and neither ``solver.options`` nor
-    ``master_problem.solver_options`` sets an LP method (``solver``, or the
-    Studio's ``solver_method``; HiGHS's ``choose`` sets none). A configuration
-    with no solver section is HiGHS.
+    """:data:`HIGHS_MASTER_METHOD` or :data:`GUROBI_MASTER_METHOD` when it
+    applies, else ``{}``: the solver is HiGHS or Gurobi, the master is
+    monolithic (Benders keeps the solver's own choice for its master and
+    subproblems) and neither ``solver.options`` nor
+    ``master_problem.solver_options`` sets an LP method, by the solver's name
+    or the Studio's (HiGHS's ``choose`` and Gurobi's ``auto`` set none). A
+    configuration with no solver section is HiGHS.
 
     ``method`` is the method the master is solved with when it is not the
     configuration's ``master_problem.solver_method``: a run that asked for
     Benders and solves the monolithic master (TSAM, MGA…) takes the
     monolithic master's method."""
     solver = _master_solver(esfex_config)
-    if str(getattr(solver, "name", "highs")).lower() != "highs":
+    name = str(getattr(solver, "name", "highs")).lower()
+    if name not in _MASTER_METHODS:
         return {}
     mp = getattr(esfex_config, "master_problem", None)
     if (method or getattr(mp, "solver_method", "monolithic")) == "benders":
         return {}
-    attr_of = _option_attrs("highs")
+    defaults = _MASTER_METHODS[name]
+    attr_of = _option_attrs(name)
     for options in (getattr(solver, "options", None), getattr(mp, "solver_options", None)):
         for key, value in (options or {}).items():
-            if (attr_of.get(str(key), str(key)) == "solver"
-                    and str(value).strip().lower() not in ("", "choose", "none")):
+            if (attr_of.get(str(key), str(key)) == defaults.attr
+                    and str(value).strip().lower() not in defaults.unset):
                 return {}
-    return dict(HIGHS_MASTER_METHOD)
+    return dict(defaults.method)
 
 
 def master_method_fallback(esfex_config: Any, method: Optional[str] = None) -> dict:
-    """:data:`HIGHS_MASTER_FALLBACK` when the master's LP method is ESFEX's
-    own (:func:`master_default_method`), else ``{}``: a method written in the
-    configuration is the user's choice, and the status of its solve stands."""
-    return (dict(HIGHS_MASTER_FALLBACK)
-            if master_default_method(esfex_config, method) else {})
+    """:data:`HIGHS_MASTER_FALLBACK` or :data:`GUROBI_MASTER_FALLBACK` when
+    the master's LP method is ESFEX's own (:func:`master_default_method`),
+    else ``{}``: a method written in the configuration is the user's choice,
+    and the status of its solve stands."""
+    if not master_default_method(esfex_config, method):
+        return {}
+    name = str(getattr(_master_solver(esfex_config), "name", "highs")).lower()
+    return dict(_MASTER_METHODS[name].fallback)
 
 
 def master_solver_options(esfex_config: Any, method: Optional[str] = None) -> dict:
@@ -371,14 +405,15 @@ def master_solver_options(esfex_config: Any, method: Optional[str] = None) -> di
 
     A key replaces the same option of the layer below however it is written
     there (the Studio key ``method`` or the solver's ``Method``). The method
-    and its crossover come together: with no method set, a ``run_crossover``
-    of ``solver.options`` (the Studio writes HiGHS's ``on`` in every project)
+    and its crossover come together: with no method set, a crossover of
+    ``solver.options`` (the Studio writes the solver's own in every project)
     gives way to the master's, and one in ``master_problem.solver_options``
     stands. A ``hipo_system`` written in either stands.
     """
     solver = _master_solver(esfex_config)
     mp = getattr(esfex_config, "master_problem", None)
-    attr_of = _option_attrs(str(getattr(solver, "name", "highs")).lower())
+    name = str(getattr(solver, "name", "highs")).lower()
+    attr_of = _option_attrs(name)
 
     def over(base: dict, top: dict) -> dict:
         replaced = {attr_of.get(str(k), str(k)) for k in top}
@@ -391,13 +426,14 @@ def master_solver_options(esfex_config: Any, method: Optional[str] = None) -> di
               master_default_method(esfex_config, method),
               dict(getattr(mp, "solver_options", None) or {})]
     if layers[1]:
-        # No layer sets a method: a ``choose`` above must not undo the master's
+        # No layer sets a method: a ``choose`` or an ``auto`` above must not
+        # undo the master's
         layers[2] = {k: v for k, v in layers[2].items()
-                     if attr_of.get(str(k), str(k)) != "solver"}
+                     if attr_of.get(str(k), str(k)) != _MASTER_METHODS[name].attr}
         # The Studio does not write the Newton system: one in solver.options
         # is the user's
         if "hipo_system" in layers[0]:
-            del layers[1]["hipo_system"]
+            layers[1].pop("hipo_system", None)
     return over(over(layers[0], layers[1]), layers[2])
 
 
@@ -463,9 +499,9 @@ def _solver_options_to_julia(options: dict, solver_name: str = "highs") -> Any:
             ("solver_option_concurrent", active),
             "Gurobi Method is automatic with Crossover off: on an LP Gurobi runs "
             "its concurrent optimizer, where barrier shares the threads with "
-            "simplex and Crossover only applies if barrier finishes first. For "
-            "a large LP such as the master problem, select method: barrier "
-            "(Method 2).",
+            "simplex and Crossover only applies if barrier finishes first. To "
+            "solve every LP by barrier, select method: barrier (Method 2); the "
+            "monolithic master already is.",
         )
 
     jl_dict = jl_once(jl, "Dict{String, Any}")()
@@ -4493,9 +4529,11 @@ class MasterProblemAdapter:
                 "default method.")
         else:
             # With no LP method in the configuration the master was solved
-            # by `HIGHS_MASTER_METHOD` and then by `HIGHS_MASTER_FALLBACK`
-            note = (" Neither HiGHS's interior point, the master's method when the "
-                    "configuration sets none, nor the simplex that follows it "
+            # by `master_default_method` and then by `master_method_fallback`
+            after = {"highs": "the simplex", "gurobi": "Gurobi's own choice"}
+            note = (f" Neither {'HiGHS' if self._solver.name == 'highs' else 'Gurobi'}'s "
+                    "interior point, the master's method when the configuration "
+                    f"sets none, nor {after[self._solver.name]} that follows it "
                     "decided the problem."
                     if master_method_fallback(self.esfex_config, self.solver_method)
                     else "")

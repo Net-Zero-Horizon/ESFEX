@@ -58,7 +58,7 @@ parameters (`optimize_dispatch!`).
 A master whose LP method is ESFEX's own (`MasterProblemInput.method_fallback`)
 and whose solve still ends `undecided` is then solved with the fallback
 method (`optimize_falling_back!`: HiGHS's simplex after its interior points,
-HiPO and then IPX).
+HiPO and then IPX; Gurobi's own choice after its barriers).
 A solved master that curtails above its annual curtailment limit gets a
 warning per system and year (`warn_curtailment_excess`).
 """

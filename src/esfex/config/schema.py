@@ -2180,7 +2180,9 @@ class MasterProblemConfig(BaseModel):
         "(solver_method, in either), a monolithic master is solved by interior "
         "point on the augmented system, without crossover (solver_method: ipm, "
         "hipo_system: augmented, run_crossover: 'off'), and by the simplex when "
-        "that method does not decide it.",
+        "that method does not decide it. With Gurobi and no method set, it is "
+        "solved by barrier without crossover (method: barrier, crossover: off), "
+        "and by Gurobi's own choice when barrier does not decide it.",
     )
 
     # TSAM (Time-Series Aggregation Method)

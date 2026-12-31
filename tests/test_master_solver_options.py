@@ -8,7 +8,9 @@ A HiGHS monolithic master whose configuration sets no LP method is solved by
 interior point on the augmented system, without crossover
 (``HIGHS_MASTER_METHOD``). ESFEX chose that method, so a master it does not
 decide is solved again with the simplex (``HIGHS_MASTER_FALLBACK``): the run
-used to stop there.
+used to stop there. A Gurobi one is solved by barrier, without crossover
+(``GUROBI_MASTER_METHOD``), and by Gurobi's own choice when barrier does not
+decide it.
 """
 
 from __future__ import annotations
@@ -25,8 +27,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 from test_runner import _make_generator, _make_node_config  # noqa: E402
 
 from esfex.bridge.adapters import (  # noqa: E402
-    HIGHS_MASTER_FALLBACK, HIGHS_MASTER_METHOD, MasterProblemAdapter,
-    master_default_method, master_method_fallback, master_solver_options,
+    GUROBI_MASTER_FALLBACK, GUROBI_MASTER_METHOD, HIGHS_MASTER_FALLBACK,
+    HIGHS_MASTER_METHOD, MasterProblemAdapter, master_default_method,
+    master_method_fallback, master_solver_options,
 )
 from esfex.bridge.julia_setup import get_julia  # noqa: E402
 from esfex.config.schema import (  # noqa: E402
@@ -59,8 +62,9 @@ def test_a_master_key_replaces_the_option_however_it_is_written():
 
 
 def test_no_master_options_keep_the_solver_options():
-    assert master_solver_options(_config({"Presolve": 2}, {})) == {"Presolve": 2}
-    assert master_solver_options(_config({}, {})) == {}
+    assert master_solver_options(_config({"Method": 1, "Presolve": 2}, {})) == {
+        "Method": 1, "Presolve": 2}
+    assert master_solver_options(_config({"emphasis": 2}, {}, "cplex")) == {"emphasis": 2}
 
 
 IPM = {"solver": "ipm", "hipo_system": "augmented", "run_crossover": "off"}
@@ -121,11 +125,52 @@ def test_a_newton_system_in_the_configuration_stands(solver_options, master_opti
     assert master_solver_options(cfg) == {**IPM, **solver_options, **master_options}
 
 
+BARRIER = {"Method": 2, "Crossover": 0}
+GUROBIS_CHOICE = {"Method": -1, "Crossover": -1}
+
+
+def test_a_gurobi_master_with_no_method_set_is_solved_by_barrier():
+    """It took Gurobi's own choice: its barrier shared the threads with the
+    simplex, and its crossover could take many times what barrier takes."""
+    assert (GUROBI_MASTER_METHOD, GUROBI_MASTER_FALLBACK) == (BARRIER, GUROBIS_CHOICE)
+    assert master_solver_options(_config({}, {})) == BARRIER
+    cfg = _config({"Presolve": 2}, {"NumericFocus": 1})
+    assert master_solver_options(cfg) == {"Presolve": 2, "NumericFocus": 1, **BARRIER}
+    assert cfg.solver.options == {"Presolve": 2}          # the dispatch
+    # What the Studio writes in every Gurobi project sets no method
+    studio = {"Method": -1, "Presolve": -1, "Crossover": -1, "BarConvTol": 1e-8}
+    for options in (studio, {"method": "auto", "crossover": "auto", "Presolve": -1,
+                             "BarConvTol": 1e-8}):
+        cfg = _config(options, {})
+        assert master_solver_options(cfg) == {"Presolve": -1, "BarConvTol": 1e-8, **BARRIER}
+        assert master_method_fallback(cfg) == GUROBIS_CHOICE
+    assert master_solver_options(_config({}, {"method": "auto"})) == BARRIER
+    # The crossover of the master's own options stands
+    assert master_solver_options(_config({}, {"crossover": "auto"})) == {
+        "Method": 2, "crossover": "auto"}
+
+
+@pytest.mark.parametrize("solver_options, master_options", [
+    ({"Method": 1}, {}),
+    ({"Method": 0}, {}),                     # the primal simplex, not "unset"
+    ({"Method": 2, "Crossover": -1}, {}),    # barrier, with its crossover
+    ({}, {"method": "concurrent"}),
+    ({"Method": -1}, {"Method": 3}),
+])
+def test_a_gurobi_method_in_the_configuration_stands(solver_options, master_options):
+    cfg = _config(solver_options, master_options)
+    assert master_default_method(cfg) == master_method_fallback(cfg) == {}
+    expected = {k: v for k, v in solver_options.items() if v != -1 or k != "Method"}
+    assert master_solver_options(cfg) == expected | master_options
+
+
 def test_benders_and_other_solvers_keep_their_own_method():
     benders = _config({"presolve": "on"}, {}, "highs", solver_method="benders")
     assert master_default_method(benders) == {}
     assert master_solver_options(benders) == {"presolve": "on"}
-    for solver in ("gurobi", "cplex", "scip"):
+    benders = _config({"Method": -1}, {}, solver_method="benders")
+    assert master_solver_options(benders) == {"Method": -1}
+    for solver in ("cplex", "scip"):
         assert master_default_method(_config({}, {}, solver)) == {}
         assert master_solver_options(_config({}, {}, solver)) == {}
 
@@ -168,8 +213,9 @@ def test_a_method_of_the_configuration_is_not_followed_by_another(solver_options
 
 
 def test_benders_and_other_solvers_have_no_fallback():
-    assert master_method_fallback(_config({}, {}, "highs", solver_method="benders")) == {}
-    for solver in ("gurobi", "cplex", "scip"):
+    for solver in ("highs", "gurobi"):
+        assert master_method_fallback(_config({}, {}, solver, solver_method="benders")) == {}
+    for solver in ("cplex", "scip"):
         assert master_method_fallback(_config({}, {}, solver)) == {}
 
 
@@ -218,13 +264,19 @@ def test_alternative_plans_solve_the_monolithic_master_and_say_so(caplog):
                for r in caplog.records)
 
 
-@pytest.mark.parametrize("solver_options, both", [({}, True), ({"solver": "simplex"}, False)])
-def test_a_master_left_undecided_says_which_methods_solved_it(solver_options, both, caplog):
+@pytest.mark.parametrize("solver, solver_options, after", [
+    ("highs", {}, "nor the simplex that follows it"),
+    ("highs", {"solver": "simplex"}, None),
+    ("gurobi", {"Method": -1}, "nor Gurobi's own choice that follows it"),
+    ("gurobi", {"Method": 2}, None),
+])
+def test_a_master_left_undecided_says_which_methods_solved_it(solver, solver_options,
+                                                              after, caplog):
     # The message used to advise solver_method: simplex, which now follows
     # the interior point by itself
     from test_master_limit_status import FakeESFEX, FakeJulia
 
-    master = MasterProblemAdapter(config=_config(solver_options, {}, "highs"),
+    master = MasterProblemAdapter(config=_config(solver_options, {}, solver),
                                   years=[2025], base_year=2025,
                                   demand=np.full((24, 1), 30.0))
     master._jl_model = object()
@@ -235,7 +287,8 @@ def test_a_master_left_undecided_says_which_methods_solved_it(solver_options, bo
         assert master._solve_once() == 0
     msg = " ".join(r.getMessage() for r in caplog.records)
     assert "status=OTHER_ERROR" in msg
-    assert ("nor the simplex that follows it" in msg) is both
+    assert ("Neither" in msg) is (after is not None)
+    assert after is None or after in msg
     assert "solver_method: simplex" not in msg
 
 

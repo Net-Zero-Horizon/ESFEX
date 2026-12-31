@@ -116,7 +116,7 @@ solver:
   options: {}        # solver-specific options
 ```
 
-`master_problem.solver_options` (same format) is merged over `options` for the master solves only; the dispatch keeps `options` (see [Large LP Master Problems](solver-guide.md#large-lp-master-problems)). With HiGHS and no LP method set, the monolithic master runs interior point on the augmented system, without crossover, and the dispatch the dual simplex.
+`master_problem.solver_options` (same format) is merged over `options` for the master solves only; the dispatch keeps `options` (see [Large LP Master Problems](solver-guide.md#large-lp-master-problems)). With HiGHS and no LP method set, the monolithic master runs interior point on the augmented system, without crossover, and the dispatch the dual simplex. With Gurobi and no method set, the monolithic master runs barrier without crossover, and the dispatch Gurobi's own choice.
 
 `options` is passed to the JuMP optimizer. For HiGHS, the key `solver_method` selects the LP algorithm (`choose`, `simplex`, `ipm`, `ipx`, `hipo`, `pdlp`). Options that apply to one algorithm only are passed under `choose` and under that algorithm, and dropped with a warning under another one. For example, `simplex_scale_strategy` is dropped with `solver_method: ipm`, and `run_crossover` with `simplex`. `primal_feasibility_tolerance` and `dual_feasibility_tolerance` apply to every method:
 

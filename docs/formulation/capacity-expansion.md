@@ -1433,7 +1433,7 @@ For \(K\) alternatives:
 - **Time**: Approximately \((K+1) \times T_{\text{master}}\)
 - **Memory**: The JuMP model is reused; only the objective changes and one constraint is added
 - **LP size**: Unchanged from the base Master Problem
-- **LP method**: with HiGHS and no LP method in the configuration, the cost-optimal plan is solved by interior point and the alternatives by HiGHS's dual simplex (`use_alternative_method!`). An alternative's objective weighs a few builds and leaves the operation without cost, and HiGHS's interior points stall on it. On one master (2 years, 2 % slack), HiPO and then IPX ended "no progress" in 5 of the 6 alternatives of a SPORES and an MGA run, at a feasible point 15 % above the optimum. The dual simplex solved all six, in about 4 minutes each. Gurobi's barrier solves the same LP in 9 s. A method set in the configuration is kept for the alternatives too.
+- **LP method**: with HiGHS and no LP method in the configuration, the cost-optimal plan is solved by interior point and the alternatives by HiGHS's dual simplex (`use_alternative_method!`). An alternative's objective weighs a few builds and leaves the operation without cost, and HiGHS's interior points stall on it. On one master (2 years, 2 % slack), HiPO and then IPX ended "no progress" in 5 of the 6 alternatives of a SPORES and an MGA run, at a feasible point 15 % above the optimum. The dual simplex solved all six, in about 4 minutes each. Gurobi's barrier solves the same LP in 9 s, and with Gurobi the alternatives keep it. A method set in the configuration is kept for the alternatives too.
 
 ### 15.7 Function Call Graph
 
@@ -1624,7 +1624,7 @@ Both loops minimise weighted builds; they differ in the weights. HSJ weighs each
 
 ### Solver Configuration
 
-The Master Problem uses the solver selected in the `solver` section (HiGHS by default), with its thread count, time limit and gap. Since the formulation is a pure LP (all continuous variables, age-based retirement evaluated at construction time), the MIP gap setting has no effect; the solver uses simplex or interior point. With HiGHS and no LP method in the configuration, the monolithic master is solved by interior point on the augmented system, without crossover ([Large LP Master Problems](../user-guide/solver-guide.md#large-lp-master-problems)). MGA and SPORES alternatives are solved by the dual simplex instead (§ 15.6).
+The Master Problem uses the solver selected in the `solver` section (HiGHS by default), with its thread count, time limit and gap. Since the formulation is a pure LP (all continuous variables, age-based retirement evaluated at construction time), the MIP gap setting has no effect; the solver uses simplex or interior point. With HiGHS and no LP method in the configuration, the monolithic master is solved by interior point on the augmented system, without crossover ([Large LP Master Problems](../user-guide/solver-guide.md#large-lp-master-problems)), and MGA and SPORES alternatives by the dual simplex (§ 15.6). With Gurobi and no LP method, all of them are solved by barrier, without crossover.
 
 ---
 

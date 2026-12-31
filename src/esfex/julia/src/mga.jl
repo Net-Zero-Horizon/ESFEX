@@ -80,10 +80,11 @@ end
 """
     use_alternative_method!(model)
 
-Solve the alternatives of MGA and SPORES with the master's fallback method
-(`model.ext[:method_fallback]`: HiGHS's dual simplex) when the LP method of
-the master is ESFEX's and not the user's; a method the configuration sets
-stays. The cost-optimal plan keeps the interior point.
+Solve the alternatives of MGA and SPORES with HiGHS's dual simplex, the
+master's fallback method (`model.ext[:method_fallback]`), when the LP method
+of the master is ESFEX's and not the user's; a method the configuration sets
+stays. The cost-optimal plan keeps the interior point. With Gurobi the
+alternatives keep its barrier, and the fallback stays the fallback.
 
 HiGHS's interior points stall on the alternatives' objectives, which weigh
 a few builds and leave the operation without cost. On one master
@@ -97,7 +98,8 @@ alternative.
 """
 function use_alternative_method!(model::Model)
     fallback = get(model.ext, :method_fallback, nothing)
-    (fallback === nothing || isempty(fallback)) && return
+    (fallback === nothing || isempty(fallback) ||
+     JuMP.solver_name(model) != "HiGHS") && return
     for (name, val) in fallback
         set_attribute(model, name, val)
     end

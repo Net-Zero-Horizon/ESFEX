@@ -11,6 +11,19 @@ Per-release notes are also published on the
 
 ### Performance
 
+- **The master with Gurobi runs barrier alone.** With no LP method in the
+  configuration, a monolithic master went to Gurobi's own choice: barrier
+  shares the threads with the simplex, and a crossover follows it. It is now
+  solved by barrier without crossover, as HiGHS's masters are by its
+  interior point. In a 136-node case with 8 threads, the master of 1 year
+  takes 4.3 s instead of 7.4 s, that of 5 years 32 s instead of 52 s, and
+  that of 10 years 89 s instead of 280 s, with the same objective (within
+  2 × 10⁻⁶). On a 26-year master of 2.7 million variables barrier takes
+  193 s, and Gurobi's own choice had not ended at 2,005 s. A method written
+  in the configuration stands; `auto` sets none. A master that barrier does
+  not decide goes to Gurobi's own choice. The solution is no longer a
+  vertex: where units tie, they can share a build. See
+  [Large LP Master Problems](../user-guide/solver-guide.md#large-lp-master-problems).
 - **The master starts with the line limits it is likely to need.** The
   monolithic master is built without the limits of its existing AC branches,
   and each solve that finds a branch over its limit is followed by another
