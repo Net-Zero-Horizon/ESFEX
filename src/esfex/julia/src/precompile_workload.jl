@@ -113,7 +113,7 @@ function workload_batteries()
     return batteries
 end
 
-function workload_plan_input(; years = [2025, 2026], loss_model = "none")
+function workload_plan_input(; years = [2025, 2026], loss_model = "none", solver = "highs")
     n = WORKLOAD_BUSES
     steps = length(years) * 8760
     o = zeros(n)
@@ -140,11 +140,11 @@ function workload_plan_input(; years = [2025, 2026], loss_model = "none")
         rep_day_weights = [182.0, 182.0, 1.0],
         max_annual_investment = 6.0e7, budget_total = true,
         gen_outage_factors = Dict((1, 0) => workload_outage(steps)),
-        loss_model = loss_model, threads = 1, verbose = false)
+        loss_model = loss_model, solver_name = solver, threads = 1, verbose = false)
 end
 
 function workload_dispatch_input(; steps = 24, resolution = 1, loss_model = "none",
-                                 mode = "economic_dispatch")
+                                 mode = "economic_dispatch", solver = "highs")
     per_day = 24 ÷ resolution
     return entry(PowerSystemInput;
         name = "example", year = 2025, network = workload_network(),
@@ -153,12 +153,12 @@ function workload_dispatch_input(; steps = 24, resolution = 1, loss_model = "non
         temporal = entry(TemporalConfig, steps, resolution, steps, 0, steps, steps, 1, 1, 1),
         outage_masks = Dict{String, Any}(
             "line" => Dict("L3" => [t <= 4 ? 0.0 : 1.0 for t in 1:steps])),
-        loss_model = loss_model, mode = mode, solver_name = "highs", threads = 1, verbose = false)
+        loss_model = loss_model, mode = mode, solver_name = solver, threads = 1, verbose = false)
 end
 
 # The plan, as `MasterProblemAdapter` and the runner ask for it
-function workload_plan(; loss_model = "none")
-    input = workload_plan_input(; loss_model)
+function workload_plan(; loss_model = "none", solver = "highs")
+    input = workload_plan_input(; loss_model, solver)
     demand = input.base_demand
     years = length(input.years)
     profiles = Vector{Float64}[vec(workload_sun(size(demand, 1), 24))]
@@ -185,14 +185,18 @@ function workload_plan(; loss_model = "none")
     # Every slack counts as paid, for what a plan with paid slacks asks
     entry(master_paid_slacks, model, vars, input; tol = -1.0, solution = solution)
     entry(extract_master_operation, model, input; solution = solution)
+    # What a plan with more branches than this one asks before its first solve
+    # (`write_expected_limits!`)
+    entry(congested_branches, input)
     return result
 end
 
 # The dispatch, as `PowerSystemAdapter` asks for it: the year's schedule, which
 # keeps all its steps, and a window of the rolling horizon, which keeps its
 # first `keep`
-function workload_dispatch(; loss_model = "none", mode = "economic_dispatch", keep = 12)
-    input = workload_dispatch_input(; loss_model, mode)
+function workload_dispatch(; loss_model = "none", mode = "economic_dispatch", keep = 12,
+                           solver = "highs")
+    input = workload_dispatch_input(; loss_model, mode, solver)
     steps = input.temporal.hours
     system = collect(1:WORKLOAD_BUSES)
 
@@ -219,14 +223,14 @@ function workload_dispatch(; loss_model = "none", mode = "economic_dispatch", ke
 end
 
 """
-    run_precompile_workload() -> (plan, dispatch)
+    run_precompile_workload(; solver = "highs") -> (plan, dispatch)
 
 Plan and dispatch the example case: the plan's `MasterProblemResult` and the
-`PowerSystemResult` of the window. Solved with HiGHS on one thread, without
-output.
+`PowerSystemResult` of the window. Solved with `solver` on one thread,
+without output.
 """
-function run_precompile_workload()
-    return workload_plan(), workload_dispatch()
+function run_precompile_workload(; solver = "highs")
+    return workload_plan(; solver), workload_dispatch(; solver)
 end
 
 @compile_workload begin

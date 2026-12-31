@@ -1,5 +1,7 @@
 """Projects are read and written with libyaml, as PyYAML's own code does."""
 
+import contextlib
+import gc
 import io
 
 import pytest
@@ -33,3 +35,17 @@ def test_libyaml_does_it_where_pyyaml_has_it():
 def test_only_plain_data_is_read():
     with pytest.raises(yaml.YAMLError):
         read_yaml("!!python/object/apply:os.getcwd []")
+
+
+@pytest.mark.parametrize("collecting", [True, False])
+@pytest.mark.parametrize("text", ["a: 1", "a: [1"])
+def test_the_garbage_collector_is_left_as_it_was(collecting, text):
+    """It is off while a file is read, also when the file is not valid."""
+    was = gc.isenabled()
+    (gc.enable if collecting else gc.disable)()
+    try:
+        with contextlib.suppress(yaml.YAMLError):
+            read_yaml(text)
+        assert gc.isenabled() is collecting
+    finally:
+        (gc.enable if was else gc.disable)()

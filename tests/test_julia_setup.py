@@ -877,6 +877,54 @@ class TestGetJuliaVersion:
 
 
 # ---------------------------------------------------------------------------
+# load_solver_package
+# ---------------------------------------------------------------------------
+
+
+class TestLoadSolverPackage:
+    """The Julia package of a solver is loaded when a model asks for it."""
+
+    @staticmethod
+    def _asked(name, error=None):
+        jl = MagicMock()
+        jl.seval.side_effect = error
+        with patch.object(julia_setup_mod, "get_julia", return_value=jl):
+            julia_setup_mod.load_solver_package(name)
+        return [c.args[0] for c in jl.seval.call_args_list]
+
+    @pytest.mark.parametrize("name, package", [
+        ("gurobi", "Gurobi"), ("Ipopt", "Ipopt"), ("clarabel", "Clarabel"),
+        ("scs", "SCS"), ("glpk", "GLPK")])
+    def test_the_package_of_the_solver(self, name, package):
+        assert self._asked(name) == [f"import {package}"]
+
+    @pytest.mark.parametrize("name", ["highs", "HiGHS", "nothing_known"])
+    def test_highs_comes_with_esfex(self, name):
+        assert self._asked(name) == []
+
+    def test_a_package_that_does_not_load_is_left_to_julia(self):
+        assert self._asked("gurobi", Exception("not found")) == ["import Gurobi"]
+
+
+@pytest.mark.julia
+def test_only_the_solvers_a_run_uses_are_loaded():
+    """In a process of its own: this one may have loaded others."""
+    import subprocess
+
+    out = subprocess.run([sys.executable, "-c", """
+from esfex.bridge.julia_setup import create_julia_optimizer, get_julia
+jl = get_julia()
+loaded = lambda name: any(str(m) == name for m in jl.seval("string.(values(Base.loaded_modules))"))
+print("RESULT", [n for n in ("Clarabel", "Ipopt", "SCS", "GLPK", "Gurobi") if loaded(n)])
+create_julia_optimizer("ipopt")
+print("RESULT", loaded("Ipopt"), loaded("SCS"))
+print("RESULT", jl.seval("Base.get_extension(ESFEX, :ESFEXPythonCallExt) !== nothing"))
+"""], capture_output=True, text=True, timeout=600)
+    lines = [line for line in out.stdout.splitlines() if line.startswith("RESULT")]
+    assert lines == ["RESULT []", "RESULT True False", "RESULT True"], out.stderr[-2000:]
+
+
+# ---------------------------------------------------------------------------
 # precompile_esfex
 # ---------------------------------------------------------------------------
 
@@ -887,7 +935,7 @@ class TestPrecompileEsfex:
     copy of a plain ``julia`` process."""
 
     @staticmethod
-    def _run(tmp_path, seval, force, manifest=True):
+    def _run(tmp_path, seval, force, manifest=True, solvers=()):
         """What Julia was asked, in order: juliacall's Julia (``seval``) and
         the separate julia process (``_run_pkg_in_julia``, marked ``julia:``)."""
         (tmp_path / "Project.toml").touch()
@@ -909,6 +957,9 @@ class TestPrecompileEsfex:
         ), patch(
             "esfex.bridge.julia_setup._run_pkg_in_julia",
             side_effect=lambda jl, path, code: calls.append(f"julia: {code}"),
+        ), patch(
+            "esfex.bridge.julia_setup.list_installed_optional_solvers",
+            return_value=list(solvers),
         ), patch.dict(sys.modules, {"juliacall": fake_juliacall}):
             precompile_esfex(force=force)
         return calls
@@ -931,6 +982,13 @@ class TestPrecompileEsfex:
         calls = self._run(tmp_path, self._compiled(True), force=False)
         assert "using ESFEX" not in calls
         assert calls[-1] == "julia: import ESFEX"
+
+    def test_the_code_for_gurobi_where_it_is_installed(self, tmp_path):
+        """Julia compiles ESFEX's extension for Gurobi when it loads both."""
+        calls = self._run(tmp_path, self._compiled(True), force=False,
+                          solvers=["scip", "gurobi"])
+        assert calls.index("using ESFEX") < calls.index("import Gurobi")
+        assert "import SCIP" not in calls
 
     def test_force_compiles_both_again(self, tmp_path):
         state = {"compiled": True}
@@ -977,6 +1035,8 @@ class TestPrecompileEsfex:
         ), patch(
             "esfex.bridge.julia_setup._run_pkg_in_julia",
             side_effect=RuntimeError("`import ESFEX` in julia ended with exit code 1"),
+        ), patch(
+            "esfex.bridge.julia_setup.list_installed_optional_solvers", return_value=[],
         ), patch.dict(sys.modules, {"juliacall": fake_juliacall}):
             with pytest.raises(RuntimeError, match="exit code 1"):
                 precompile_esfex()

@@ -35,6 +35,8 @@ src/esfex/julia/
     └── precompile_workload.jl # Example case planned and dispatched while the package is compiled
 ```
 
+Beside `src/`, `ext/` holds the package's extensions, `ESFEXPythonCallExt.jl` and `ESFEXGurobiExt.jl`: they add no function, only compiled code.
+
 ### Module Entry Point
 
 ```julia
@@ -76,7 +78,7 @@ module ESFEX
 end
 ```
 
-Solvers other than HiGHS are loaded lazily by `create_optimizer` (`_load_solver_module`), from ESFEX's Julia project or the optional-solver environment.
+Solvers other than HiGHS are loaded when a model asks for them: by the bridge before it calls Julia ([`load_solver_package()`](../api/bridge-julia-setup.md#load_solver_package)), or by `create_optimizer` (`_load_solver_module`), from ESFEX's Julia project or the optional-solver environment.
 
 ### Compiled Package and Example Case
 
@@ -88,14 +90,16 @@ The last file of the module, `precompile_workload.jl`, holds an example case tha
 - It leaves nothing in the module: the block runs under a logger that drops its records and resets the state its solves set (`_HIGHS_SCHEDULER_THREADS`, `HIGHS_OPTIONS_KNOWN`). A new global that a solve fills must be reset there too.
 - A feature that most runs use and the example case does not is compiled at every start of those runs. When adding one, give the example case what it needs to reach it.
 
-Compiling the package with the example case takes 85 s on the workstation where it was measured, and 11 s without it. To leave it out while editing the sources, create `src/esfex/julia/LocalPreferences.toml` (not tracked by git):
+The code between Python and Julia is compiled by a second example, `src/esfex/bridge/precompile_case.py`: a case of three nodes in Python that the extension for PythonCall plans and dispatches with the `Orchestrator` while it is compiled. `run_example(folder)` runs it in a session. The rule for a feature holds for it too. If it fails while Julia compiles, ESFEX loads with a warning (`the precompile workload from Python failed`) and the runs compile that code; `tests/test_precompile_case.py` checks that it runs.
+
+On the workstation where it was measured, compiling the package with its example case takes 85 s and the extension for PythonCall another 35 s; without the examples both take 24 s. To leave the examples out while editing the sources, create `src/esfex/julia/LocalPreferences.toml` (not tracked by git):
 
 ```toml
 [ESFEX]
 precompile_workload = false
 ```
 
-Runs then compile what they use as they go. Remove the file, or set the value to `true`, to compile the example case again.
+Runs then compile what they use as they go. Remove the file, or set the value to `true`, to compile the examples again.
 
 
 ## Type System

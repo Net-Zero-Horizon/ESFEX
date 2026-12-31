@@ -35,6 +35,35 @@ Per-release notes are also published on the
   before (205 work units instead of 211, and 8 s for the two days). A round of the retirement by net present
   value starts with the limits of the plan before it. See
   [Line limits of the master, on demand](../formulation/dc-power-flow.md#line-limits-of-the-master-on-demand).
+- **A run starts sooner.** In a 136-node case with 32 generators, 9
+  batteries and 2-hour steps, a run from its start to the end of its first
+  dispatch window (a plan of one year, the schedule of a year and one
+  window) takes 38 s instead of 105 s with Gurobi in the dispatch and
+  Julia 1.13, and 59 s instead of 122 s with HiGHS. With Julia 1.11 it takes
+  41 s instead of 78 s, and 60 s instead of 92 s. The results are the same.
+    - Julia 1.13 compiled for 57 s of such a run, and Julia 1.11 for 25 s,
+      although ESFEX is a compiled package. PythonCall, loaded before ESFEX, and SCS, loaded after it,
+      made Julia discard part of ESFEX's compiled code, and neither the
+      conversions between Python and Julia nor the code for Gurobi were in
+      it. Two extensions of the Julia package now hold them, compiled while
+      a small case is planned and dispatched from Python and an example is
+      solved with Gurobi. Julia compiles for less than 3 s of the run. They
+      are compiled once, like the package: 35 s and 11 s here. With Julia
+      1.12 they do not help: the example case compiles for 46 s after
+      PythonCall is loaded, as before. See
+      [Compiled package](../api/bridge-julia-setup.md#compiled-package).
+    - Every start loaded Clarabel, Ipopt, SCS, GLPK and the commercial
+      solvers installed. Each is now loaded when a model asks for it.
+      Starting ESFEX in Julia takes 4.0 s instead of 7.9 s.
+    - The configuration is read in 1.8 s instead of 3.4 s: Python's garbage
+      collector is off meanwhile.
+    - The demand of a file per node is read in 1.2 s instead of 3.4 s,
+      several files at once.
+    - The results file is started in 0.3 s instead of 5.8 s, and takes
+      2.3 MB instead of 23 MB at that point. It held the geometry of the
+      18,360 fuel routes of the network, which only a run with fuel flows
+      draws. `system_configuration/fuel_routes` is now written in those runs
+      only.
 - **The solved plan is read from the solver once.** The report of binding
   constraints asked the solver for the name, the dual and the value of one
   row after another, and the investment results and the plan's operation

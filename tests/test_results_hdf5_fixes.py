@@ -269,3 +269,24 @@ class TestDemandReaders:
             sc = f["detailed_results/year_2025_threshold_0"]
             view = rc._SlicedScenarioView(sc, 1, 3, "B")      # nodes 1-2
             np.testing.assert_array_equal(rc._demand_node_hours(view), node_step[1:3])
+
+
+@pytest.mark.parametrize("sources, on, stored", [
+    (True, True, True), (True, False, False), (False, True, False)])
+def test_fuel_routes_are_stored_for_runs_with_fuel_flows(tmp_path, sources, on, stored):
+    """The routes are the map's geometry of the fuel flows, which only a run
+    with the fuel model has."""
+    orch = _create_orchestrator(tmp_path=tmp_path)
+    orch.config.enable_primary_energy = on
+    system = orch.primary_system
+    system.fuel_transport_routes = [
+        {"route_id": "r", "from_node": 0, "to_node": 1, "distance_km": 5.0}]
+    system.fuel_entry_points = [{"node": 0}] if sources else []
+    orch._gen_names, orch._bat_names = [], []
+    path = tmp_path / "out.h5"
+    orch._initialize_hdf5(path, num_nodes=2, num_years=1, start_year=2025, end_year=2025)
+    with h5py.File(path, "r") as f:
+        routes = f["system_configuration"].get("fuel_routes")
+        assert (routes is not None) is stored
+        if stored:
+            assert dict(routes["route_0"].attrs)["to_node"] == 1

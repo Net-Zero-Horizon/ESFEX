@@ -10,6 +10,7 @@ Manages the complete simulation workflow including:
 """
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import gc
 import hashlib
@@ -4034,14 +4035,16 @@ class Orchestrator:
                     raw = read_hourly_table(fp)
                 else:
                     # Multiple per-node files — load and hstack
-                    node_arrays = []
                     for ni, fp in enumerate(file_list):
                         if not fp.exists():
                             raise FileNotFoundError(
                                 f"Per-node demand file missing for '{sname}' node {ni}: {fp}"
                             )
-                        arr = read_hourly_table(fp)
-                        node_arrays.append(arr[:, :1])  # take first column only
+                    # Several at once: pandas parses a file without holding
+                    # Python's lock
+                    with ThreadPoolExecutor(max_workers=8) as pool:
+                        node_arrays = [arr[:, :1]  # take first column only
+                                       for arr in pool.map(read_hourly_table, file_list)]
                     min_h = min(a.shape[0] for a in node_arrays)
                     raw = np.hstack([a[:min_h] for a in node_arrays])
 
@@ -10940,8 +10943,10 @@ class Orchestrator:
                         )
                         tlg.create_dataset("waypoints", data=wp_arr)
 
-            # Store fuel route geometry for results visualization
-            if sys.fuel_transport_routes:
+            # Store fuel route geometry for results visualization: the map
+            # draws the fuel flows on it, which only a run with primary
+            # energy has. A network can have a route per pair of nodes
+            if sys.fuel_transport_routes and self._pe_enabled(sys):
                 fr_group = config_group.create_group("fuel_routes")
                 fr_group.attrs["num_routes"] = len(sys.fuel_transport_routes)
                 for i, rt in enumerate(sys.fuel_transport_routes):

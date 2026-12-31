@@ -54,16 +54,17 @@ Initialize the Julia runtime and load the ESFEX module.
 
 1. Sets `JULIA_NUM_THREADS` environment variable (uses `setdefault` to avoid overriding user-set values).
 2. Imports `juliacall` and resolves the Julia project path: `src/esfex/julia/Project.toml`.
-3. Activates the Julia project via `Pkg.activate()` and pushes the optional-solvers environment ([`get_solvers_env_path()`](#get_solvers_env_path)) onto `LOAD_PATH`. If the project's `Manifest.toml` records a different Julia minor version (`julia_version`) than the Julia juliacall runs, logs one warning naming both versions: a Manifest resolved by one Julia version may fail to load or install on another.
+3. Activates the Julia project via `Pkg.activate()` and pushes the optional-solvers environment ([`get_solvers_env_path()`](#get_solvers_env_path)) onto `LOAD_PATH`. The project juliacall started with stays on `LOAD_PATH` too: it holds PythonCall, which ESFEX's extension is compiled against. If the project's `Manifest.toml` records a different Julia minor version (`julia_version`) than the Julia juliacall runs, logs one warning naming both versions: a Manifest resolved by one Julia version may fail to load or install on another.
 4. If the project has no `Manifest.toml` (a first install), installs its dependencies before loading, as in step 6.
-5. Loads the ESFEX package with `using ESFEX`. When Julia holds no valid compiled cache of it (`Base.isprecompiled`), the load compiles it, and a message says so before it starts; the message is a milestone, shown by the `basic` console too. See [Compiled package](#compiled-package).
+5. Loads the ESFEX package with `using ESFEX`. When Julia holds no valid compiled cache of it or of its extension for PythonCall (`Base.isprecompiled`), the load compiles it, and a message says so before it starts; the message is a milestone, shown by the `basic` console too. See [Compiled package](#compiled-package).
 6. If loading fails because a package is missing or not installed, repairs the dependencies and retries loading. A package is missing when the error says so (Julia's `Package X not found in current path`, `Package X [...] is required but does not seem to be installed`, or any message telling to run `Pkg.instantiate()`) or when Julia does not find one of the project's dependencies on disk: Julia compiles a package in a process of its own, and that process's error is not always in the error of the load. Every step is logged at WARNING:
     - `Manifest.toml` is first copied to `Manifest.toml.bak-<timestamp>`; the copy is removed again if the repair leaves the Manifest unchanged.
     - `Pkg.instantiate()` installs the versions the Manifest records. It runs in a separate `julia` process (`_run_pkg_in_julia`: the Julia juliacall runs, on the same depots), as juliapkg installs PythonCall: juliacall's runtime runs several threads (`JULIA_NUM_THREADS`) without Julia's own signal handling, and an install there ended the Python process with a segmentation fault.
     - If `Pkg.instantiate()` fails, initialization stops with a `RuntimeError`. `Manifest.toml` is never deleted. Only when the environment variable `ESFEX_JULIA_RESOLVE=1` is set does ESFEX run `Pkg.resolve(); Pkg.instantiate()`, which may pick other package versions (the previous Manifest stays in the backup).
 7. Any other load error (a syntax error or an error thrown while loading ESFEX's own `.jl` sources) raises a `RuntimeError` that names the file and line, and the Julia environment is left untouched.
 8. Forwards Julia's log records to Python logging (`ESFEX.set_log_callback`): `@debug`/`@info`/`@warn`/`@error` reach the `esfex.julia` logger at the same level, so they appear on the console and in the run's log file like every other ESFEX message. Benders progress lines are milestones, shown by the `basic` console too. Debug records come only from ESFEX itself.
-9. Tries `import` for each optional solver package (Clarabel, Ipopt, SCS, GLPK, Cbc, SCIP, Gurobi, CPLEX, Xpress) so that their methods exist in the current world age; missing packages are skipped.
+
+HiGHS comes with ESFEX. The package of any other solver is loaded when a model asks for it; see [`load_solver_package()`](#load_solver_package).
 
 **Example:**
 
@@ -136,6 +137,8 @@ Contents:
 - `Manifest.toml` -- Resolved dependency versions (auto-generated).
 - `src/ESFEX.jl` -- Main module entry point.
 - `src/precompile_workload.jl` -- Example case planned and dispatched while the package is compiled.
+- `ext/ESFEXPythonCallExt.jl` -- Compiled code between Python and Julia; runs `esfex/bridge/precompile_case.py` while it is compiled.
+- `ext/ESFEXGurobiExt.jl` -- Compiled code for Gurobi's types.
 - `src/types.jl` -- Type definitions.
 - `src/user_constraints.jl` -- User-defined constraint registry and hooks.
 - `src/power_system.jl` -- Operational dispatch model.
@@ -247,13 +250,21 @@ def get_julia_version() -> Optional[str]
 
 Get the Julia version string (e.g., `"1.10.2"`). Returns `None` if Julia is not available.
 
+### load_solver_package
+
+```python
+def load_solver_package(solver_name: str) -> None
+```
+
+Load the Julia package of a solver into the session. The adapters and `create_julia_optimizer` call it before the Julia code that builds a model: a package loaded inside that code has methods newer than the code that is running, which Julia does not find. HiGHS needs none, and a package that does not load is left to the Julia side, whose error says how to install it. A run loads only the solvers it uses: each takes up to 1.4 s, and SCS makes Julia discard compiled code of ESFEX.
+
 ### precompile_esfex
 
 ```python
 def precompile_esfex(force: bool = False) -> None
 ```
 
-Compile the ESFEX Julia package ahead of the first run: the copy of the Julia that juliacall runs, which the runs load, and the copy of a plain `julia` process, which the worker processes of Benders by day load. A copy that is compiled already is left as it is; `force` compiles both again. Raises a `RuntimeError` when the package does not compile or load, with the failing file and line. See [Compiled package](#compiled-package).
+Compile the ESFEX Julia package ahead of the first run: the copy of the Julia that juliacall runs, which the runs load, and the copy of a plain `julia` process, which the worker processes of Benders by day load. The runs' copy includes the extension for PythonCall, and the one for Gurobi where Gurobi is installed. A copy that is compiled already is left as it is; `force` compiles both again. Raises a `RuntimeError` when the package does not compile or load, with the failing file and line. See [Compiled package](#compiled-package).
 
 ---
 
@@ -263,6 +274,11 @@ ESFEX's Julia code is a package (`src/esfex/julia/Project.toml` names it), and J
 
 The package holds an example case, `src/precompile_workload.jl`: three buses in a ring, a gas unit, a solar unit, a reservoir unit, a battery, and candidates of generation, storage and transfer. While the package is compiled the case is planned and dispatched through the calls the adapters make ([PrecompileTools](https://julialang.github.io/PrecompileTools.jl/stable/)): the inputs, the days of the plan, the plan with its solution, diagnostics and operation, the dispatch of a year's schedule and the dispatch of a rolling window. The code those calls run is in the cache. What a run does and the example case does not is compiled when the run reaches it.
 
+Two extensions of the package hold what its own cache cannot. Julia loads each one when ESFEX and the packages it is for are loaded:
+
+- `ESFEXPythonCallExt` (with PythonCall, so in every run from Python). Julia discards part of ESFEX's compiled code when PythonCall is loaded before it, and PythonCall converts the arguments and results of every call. While the extension is compiled it runs the example case again, and a small case from Python (`esfex/bridge/precompile_case.py`) that goes through the same `Orchestrator` as a run: a plan of two years and the first solves of the dispatch.
+- `ESFEXGurobiExt` (with Gurobi and PythonCall). It solves the example case with Gurobi while it is compiled. Without a licence it holds nothing, and the runs compile that code.
+
 Julia writes the cache the first time the package is loaded and again when a source file of the package changes, as after an update of ESFEX. To do it ahead of a run:
 
 ```bash
@@ -270,9 +286,9 @@ esfex precompile          # compile what is not compiled yet
 esfex precompile --force  # compile again
 ```
 
-This calls [`precompile_esfex()`](#precompile_esfex). There are two copies of about 100 MB each: the Julia that juliacall runs inside Python loads one, and a plain `julia` process, as the worker processes of Benders by day are, loads another. Compiling one takes 85 s on the workstation of the measurements below; with both compiled the command ends in 8 s.
+This calls [`precompile_esfex()`](#precompile_esfex). There are two copies of about 100 MB each: the Julia that juliacall runs inside Python loads one, and a plain `julia` process, as the worker processes of Benders by day are, loads another. Compiling one takes 85 s on the workstation of the measurements below, the extension for PythonCall another 35 s, and the one for Gurobi 11 s.
 
-In a 136-node case with 32 generators, 9 batteries and 2-hour steps, a run from its start to the end of its third dispatch window (a plan of three years, the schedule of a year and three windows) takes 87 s with the compiled package, of which Julia compiles for 22 s; when the module was included from its source files at every start the same run took 182 s, of which Julia compiled for 111 s. Of the 679 methods still compiled in that run, 321 are conversions between Python and Julia (PythonCall's, which the package does not hold) and 67 are the code of the dispatch's solver, Gurobi, which is not a dependency of the package. Loading ESFEX in a worker process of Benders takes 3 s instead of 13 s.
+In a 136-node case with 32 generators, 9 batteries and 2-hour steps, a run from its start to the end of its first dispatch window (a plan of one year, the schedule of a year and one window) takes, with Julia 1.13, 38 s with Gurobi in the dispatch and 59 s with HiGHS; Julia compiles for less than 3 s of them. With Julia 1.12 the extensions do not help: the example case alone compiles for 46 s once PythonCall is loaded. With Julia 1.11 and 1.13 it is not compiled again. Loading ESFEX in a worker process of Benders takes 3 s instead of 13 s.
 
 A developer who edits the Julia sources compiles the package at the next start; see [Julia Development](../contributing/julia-development.md#compiled-package-and-example-case) for how to leave the example case out while editing.
 
