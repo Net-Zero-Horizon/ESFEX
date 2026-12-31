@@ -468,11 +468,13 @@ end
 
 The solve neither solved the problem nor proved it infeasible or unbounded:
 it ended in an error (`OTHER_ERROR`: HiGHS's interior point stopped with "no
-progress", model status unknown; `NUMERICAL_ERROR`), or could not tell
-unbounded from infeasible (`INFEASIBLE_OR_UNBOUNDED`).
+progress", model status unknown; `NUMERICAL_ERROR`), short of its tolerances
+(`LOCALLY_SOLVED`: Gurobi's `SUBOPTIMAL`), or could not tell unbounded from
+infeasible (`INFEASIBLE_OR_UNBOUNDED`).
 """
 undecided(model) = termination_status(model) in
-                   (MOI.OTHER_ERROR, MOI.NUMERICAL_ERROR, MOI.INFEASIBLE_OR_UNBOUNDED)
+                   (MOI.OTHER_ERROR, MOI.NUMERICAL_ERROR, MOI.LOCALLY_SOLVED,
+                    MOI.INFEASIBLE_OR_UNBOUNDED)
 
 """
     optimize_falling_back!(model, label)
@@ -491,8 +493,9 @@ with an unknown model status or unable to tell unbounded from infeasible.
 HiGHS's interior point without crossover stops short on small masters whose
 costs span many orders of magnitude (3 of the 249 master solves of this
 package's tests under that method: `OTHER_ERROR`; the retry with IPX alone
-solves two, the dual simplex the third). A model without fallback options,
-or whose solve decided the problem, is left as it is.
+solves two, the dual simplex the third). After Gurobi's barrier comes
+Gurobi's own choice for an LP. A model without fallback options, or whose
+solve decided the problem, is left as it is.
 """
 function optimize_falling_back!(model, label::AbstractString)
     fallback = get(model.ext, :method_fallback, nothing)
