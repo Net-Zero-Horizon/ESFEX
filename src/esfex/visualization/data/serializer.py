@@ -1204,6 +1204,8 @@ def _system_to_gui_state(sys: SystemConfig,
         npv_retirement_max_iterations=int(getattr(sys, 'npv_retirement_max_iterations', 5)),
         npv_retirement_threshold=getattr(sys, 'npv_retirement_threshold', 0.0),
         target_re_penetration=getattr(sys, 'target_re_penetration', 1.0),
+        target_re_penetration_by_year=dict(
+            getattr(sys, 'target_re_penetration_by_year', None) or {}),
         min_annual_increment=getattr(sys, 'min_annual_increment', 0.01),
         max_annual_increment=getattr(sys, 'max_annual_increment', 0.10),
         max_annual_investment=getattr(sys, 'max_annual_investment', 20e9),
@@ -3823,6 +3825,11 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
     sys_dict["npv_retirement_max_iterations"] = s.npv_retirement_max_iterations
     sys_dict["npv_retirement_threshold"] = s.npv_retirement_threshold
     sys_dict["target_re_penetration"] = s.target_re_penetration
+    if s.target_re_penetration_by_year:
+        sys_dict["target_re_penetration_by_year"] = {
+            int(y): float(v) for y, v in sorted(s.target_re_penetration_by_year.items())}
+    else:
+        sys_dict.pop("target_re_penetration_by_year", None)
     sys_dict["min_annual_increment"] = s.min_annual_increment
     sys_dict["max_annual_increment"] = s.max_annual_increment
     sys_dict["max_annual_investment"] = s.max_annual_investment

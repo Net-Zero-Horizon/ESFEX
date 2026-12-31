@@ -1884,12 +1884,17 @@ class _Importer:
             target = float(opt.target_re_penetration)
         else:
             target = float(tgt[-1])
+        # The model's own targets, year by year, unless the option asks for
+        # another one than its last year's (the import window sends that one)
+        own = abs(target - float(tgt[-1])) < 5e-4
         if tgt.any():
             r.approx("Model", "", "re_target_path",
-                     f"REMinProductionTarget goes {tgt[0]:.3g}-{tgt[-1]:.3g}; ESFEX's target "
-                     f"rises in a straight line from the starting share to {target:.3g}, over the "
-                     "generation of every renewable unit.")
+                     f"REMinProductionTarget goes {tgt[0]:.3g}-{tgt[-1]:.3g}; ESFEX asks for "
+                     + ("each year's target" if own else f"{target:.3g} in the last year")
+                     + ", over the generation of every renewable unit.")
         s.target_re_penetration = target
+        s.target_re_penetration_by_year = {
+            int(y): float(v) for y, v in zip(src.years, tgt) if v > 0} if own else {}
         s.min_annual_increment = float(opt.min_annual_increment)
         s.max_annual_increment = float(opt.max_annual_increment)
         # Reserve margin (point 33)

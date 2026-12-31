@@ -195,11 +195,12 @@ def test_each_system_keeps_its_own_target_and_increments(tmp_path, monkeypatch):
     orch.run(years=2, master_only=True)
     # The master got each system's own policy
     assert [r[4:] for r in ranges[0]] == [(0.5, 0.01, 0.10), (1.0, 0.01, 0.05)]
-    # A: 40 % -> 45 % -> 50 %. B: steps of at most 5 points toward 100 %;
-    # with the lowest target (50 %) B was asked 81 % and 82 %
+    # The last year asks A for 50 % and B for 90 %, what 5 points a year
+    # reach of its 100 %; the first, for the floor of 1 point a year. With
+    # the lowest target (50 %) B was asked 82 % in the last year
     targets = orch.master_solution["re_targets"]
     first = min(targets)
-    assert targets[first] == pytest.approx([0.45, 0.85])
+    assert targets[first] == pytest.approx([0.41, 0.81])
     assert targets[first + 1] == pytest.approx([0.50, 0.90])
     # The summary table shows a target column per system
     assert [r[0] for r in orch._master_re_ranges] == ["A", "B"]

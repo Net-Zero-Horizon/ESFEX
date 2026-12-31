@@ -78,24 +78,21 @@ end
 """
     calculate_target_ratios(input::MasterProblemInput)
 
-Calculate progressive RE penetration targets for each system and year
-(`_compute_year_target`): a linear path from the system's initial share in
-year 0 to its own target in the last year, each step clamped to its own
-min/max increments (`master_systems`), never above 1; all 0 (nothing asked,
-no `re_target` row) without a target and without a minimum increment.
-Entries of `input.re_target_override` replace the computed targets.
+RE target (RE-1) of each system and year, `(system, year) => share`: the
+system's own target (`master_systems`) in the last year, never above what its
+maximum increment reaches from its initial share, and in every year at least
+the floor of its minimum increment (`declared_re_target`). A year that asks
+nothing is 0, and has no `re_target` row. Entries of
+`input.re_target_override` replace the computed targets: the targets declared
+for other years, or a myopic year's place on the path between them.
 """
 function calculate_target_ratios(input::MasterProblemInput)::Dict{Tuple{Int,Int}, Float64}
     num_years = length(input.years)
     targets = Dict{Tuple{Int,Int}, Float64}()
-    # Each system on its own path: from its initial share to its own target,
-    # within its own increments (master_systems)
     for (s_idx, sys) in enumerate(master_systems(input)), y_idx in 1:num_years
-        targets[(s_idx, y_idx)] = _compute_year_target(
-            y_idx, num_years, sys.initial_re,
-            sys.target_re, sys.min_re_increment, sys.max_re_increment,
-            y_idx > 1 ? targets[(s_idx, y_idx - 1)] : sys.initial_re
-        )
+        targets[(s_idx, y_idx)] = declared_re_target(
+            y_idx, y_idx == num_years ? sys.target_re : 0.0,
+            sys.initial_re, sys.min_re_increment, sys.max_re_increment)
     end
 
     merge!(targets, input.re_target_override)
@@ -103,36 +100,17 @@ function calculate_target_ratios(input::MasterProblemInput)::Dict{Tuple{Int,Int}
 end
 
 """
-    _compute_year_target(y_idx, num_years, initial_re, target_re, min_inc,
-                         max_inc, prev_target) -> Float64
+    declared_re_target(y_idx, target, initial_re, min_inc, max_inc) -> Float64
 
-RE-1 target of year `y_idx`: on the line from `initial_re` in year 0 (the
-share before the first year's builds, as RE-3's floor and growth cap count
-it) to `target_re` in year `num_years`, the step from `prev_target` (the
-previous year's target, `initial_re` for year 1) clamped to
-`[min_inc, max_inc]`, at most 1. Without a target and without a minimum
-increment (`target_re` ≤ 0 and `min_inc` ≤ 0) it is 0: nothing is asked of
-the share, and `add_re_target_constraints!` builds no row.
+RE share asked of year `y_idx`, with `target` the share declared for it (0:
+none): the target, at most what `max_inc` a year from `initial_re` reaches
+(year 0, the share before the first year's builds) and 100 %, and at least the
+floor of a minimum increment (`re_increment_floor`).
 """
-function _compute_year_target(
-    y_idx::Int, num_years::Int, initial_re::Float64,
-    target_re::Float64, min_inc::Float64, max_inc::Float64,
-    prev_target::Float64
-)::Float64
-    # No target and no minimum increment: nothing is asked of the RE share
-    # (the clamped steps would hold every year at the initial share)
-    (target_re <= 0 && min_inc <= 0) && return 0.0
-    progress = y_idx / max(num_years, 1)
-    target = initial_re + progress * (target_re - initial_re)
-    increment = target - prev_target
-    if increment < min_inc
-        target = prev_target + min_inc
-    elseif increment > max_inc
-        target = prev_target + max_inc
-    end
-    # A share above 100 % cannot be met (the minimum step may push the
-    # path past it)
-    return min(target, 1.0)
+function declared_re_target(y_idx::Int, target::Float64, initial_re::Float64,
+                            min_inc::Float64, max_inc::Float64)::Float64
+    asked = min(target, initial_re + y_idx * max_inc, 1.0)
+    return min_inc > 0 ? max(asked, re_increment_floor(initial_re, min_inc, y_idx)) : asked
 end
 
 # =============================================================================
@@ -8108,10 +8086,14 @@ function log_solution_summary(
 
         target_pct = targets[(1, y_idx)] * 100
         achieved_pct = result.re_penetration_by_year[y_idx] * 100
+        # A year without a target has nothing to compare with
+        asked = target_pct > 0
+        target_str = asked ? "$(round(target_pct, digits=1))" : "-"
         diff_pct = achieved_pct - target_pct
-        diff_str = diff_pct >= 0 ? "+$(round(diff_pct, digits=1))" : "$(round(diff_pct, digits=1))"
+        diff_str = !asked ? "-" :
+            diff_pct >= 0 ? "+$(round(diff_pct, digits=1))" : "$(round(diff_pct, digits=1))"
 
-        push!(lines, "│ $(rpad(year, 7)) │ $(lpad(round(base_dem_gwh, digits=1), 16)) │ $(lpad(round(ev_dem_gwh, digits=1), 16)) │ $(lpad(round(total_dem_gwh, digits=1), 16)) │ $(lpad(round(target_pct, digits=1), 10)) │ $(lpad(round(achieved_pct, digits=1), 10)) │ $(lpad(diff_str, 10)) │")
+        push!(lines, "│ $(rpad(year, 7)) │ $(lpad(round(base_dem_gwh, digits=1), 16)) │ $(lpad(round(ev_dem_gwh, digits=1), 16)) │ $(lpad(round(total_dem_gwh, digits=1), 16)) │ $(lpad(target_str, 10)) │ $(lpad(round(achieved_pct, digits=1), 10)) │ $(lpad(diff_str, 10)) │")
     end
     push!(lines, "└─────────┴──────────────────┴──────────────────┴──────────────────┴────────────┴────────────┴────────────┘")
 

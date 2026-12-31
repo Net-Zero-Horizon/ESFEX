@@ -462,7 +462,8 @@ def test_dispatch_holds_the_growth_cap_of_the_renewable_share(tmp_path, planning
         results, out, orch = _run(
             tmp_path, f"cap_{planning_mode}", years=3, planning_mode=planning_mode,
             generators={"solar": _existing_solar()}, outages=FIRST_YEAR_OUT, solar_max=3.0,
-            max_annual_increment=0.10, min_annual_increment=0.0, target_re_penetration=1.0)
+            max_annual_increment=0.10, min_annual_increment=0.0,
+            target_re_penetration_by_year={2025: 1.0, 2026: 1.0, 2027: 1.0})
     first = results[0].year
     reached = [0.15, 0.25, 0.35]
     for k, res in enumerate(results):
@@ -483,8 +484,8 @@ def test_dispatch_holds_the_growth_cap_of_the_renewable_share(tmp_path, planning
     log = "\n".join(r.getMessage() for r in caplog.records)
     assert (f"Year {first + 1} RE growth cap: renewable generation at most 25.0% of demand "
             "(15.0% the year before, in the dispatch, + 10.0%); the dispatch reached 25.0%") in log
-    # The plan's path asks 30 % of the second year: the dispatch is asked
-    # the 25 % its cap allows
+    # The plan asks 30 % of the second year, what its increments reach: the
+    # dispatch is asked the 25 % its cap allows
     assert (f"Year {first + 1} RE target capped: 30.0% → 25.0% "
             "(growth cap of the renewable share, max_annual_increment)") in log
     with h5py.File(next(out.glob("*.h5")), "r") as f:

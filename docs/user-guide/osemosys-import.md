@@ -94,7 +94,7 @@ The starting values follow the model where it gives one (its electricity fuels, 
 | 29 | `water_storage` | `reservoir`, `skip` | A storage charged with water is a reservoir, or its plant runs without storage |
 | 30 | `co2_cap`, `co2_cap_value`, `co2_violation_price` | `strictest`, `first`, `off`, `value`; `500` $/t | ESFEX has one yearly CO2 budget, and it is soft: what goes over it costs this price |
 | 31 | `co2_emission` | the emission named CO2 | ESFEX accounts for CO2 only |
-| 32 | `target_re_penetration`, `min_annual_increment`, `max_annual_increment` | the last year's `REMinProductionTarget` (else `0`, off), `0`, `1` | ESFEX's target rises in a straight line to it |
+| 32 | `target_re_penetration`, `min_annual_increment`, `max_annual_increment` | the last year's `REMinProductionTarget` (else `0`, off), `0`, `1` | With the last year's value, each year's `REMinProductionTarget` is asked for in its year (`target_re_penetration_by_year`); another value is asked for in the last year only |
 | 33 | `reserve_margin` | `largest`, `first` | With a `ReserveMargin` on a fuel tagged by `ReserveMarginTagFuel`, ESFEX's adequacy rule is on (`planning_reserve`) with that margin every year; without one it is off |
 | 34 | `investment_limits` | `constraints`, `off` | Yearly investment limits as custom constraints of the master |
 | 35 | `capacity_limits` | `model`, `off` | ESFEX limits a candidate's build over the horizon: the last year's `TotalAnnualMaxCapacity` less the existing capacity |

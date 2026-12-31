@@ -123,15 +123,20 @@ Alternatively, use the stochastic framework with the `invest_cost_renewables` an
 
 ## RE Penetration Targets
 
-### Progressive Targets
+### Targets by Year
 
 ```yaml
-    TARGET_RE_PENETRATION: 0.80       # 80 % in the final year
-    MIN_ANNUAL_INCREMENT: 0.02        # yearly step of the target path: at least 2 %
-    MAX_ANNUAL_INCREMENT: 0.10        # and at most 10 %
+    target_re_penetration_by_year:    # share asked for in each named year
+      2030: 0.30
+      2040: 0.55
+      2050: 0.80
+    MIN_ANNUAL_INCREMENT: 0.0         # no floor in the years between
+    MAX_ANNUAL_INCREMENT: 0.10        # most the share grows in a year
 ```
 
-The starting RE share is computed from the existing renewable generators and the first year of demand; there is no key for it. It is the share before the first year's builds (year 0). In `perfect_foresight` planning the master problem builds a linear path from that share to `TARGET_RE_PENETRATION` in the last year, with each yearly step clamped to `[MIN_ANNUAL_INCREMENT, MAX_ANNUAL_INCREMENT]`. For a 25-year run starting at 15 % RE (step 2.6 %/year):
+Without `target_re_penetration_by_year`, `TARGET_RE_PENETRATION: 0.80` asks for 80 % in the last planned year only.
+
+The starting RE share is computed from the existing renewable generators and the first year of demand; there is no key for it. It is the share before the first year's builds (year 0). In `perfect_foresight` planning the master is asked for the target of the named years and chooses the shares of the others. In `myopic` planning, where each year is planned without seeing the next ones, the target of a year lies on the straight line between the named years, each yearly step clamped to `[MIN_ANNUAL_INCREMENT, MAX_ANNUAL_INCREMENT]`. For a 25-year myopic run starting at 15 % RE with one target, 80 % in the last year (step 2.6 %/year):
 
 | Year | Target RE |
 |------|-----------|
@@ -142,7 +147,7 @@ The starting RE share is computed from the existing renewable generators and the
 | 20 | 67% |
 | 25 | 80% |
 
-`MIN_ANNUAL_INCREMENT` forces steady progress; `MAX_ANNUAL_INCREMENT` prevents unrealistic construction rates. Because of the clamp, the path can end below or above the target. Shortfalls are paid at `penalties.fre_penetration_loss` per MWh. See [Master Problem](../user-guide/master-problem.md#re-penetration-trajectory) for the details and for `myopic` planning.
+`MIN_ANNUAL_INCREMENT` asks for steady progress, with a floor every year in both modes; `MAX_ANNUAL_INCREMENT` prevents unrealistic construction rates. Because of the clamp, a myopic path can end below or above the target. Shortfalls are paid at `penalties.fre_penetration_loss` per MWh. See [Master Problem](../user-guide/master-problem.md#re-penetration-trajectory) for the details and for `myopic` planning.
 
 ### Comparing RE Target Levels
 

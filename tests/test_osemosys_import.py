@@ -450,12 +450,15 @@ def test_policies_are_written(two_nodes, tmp_path):
     assert s["co2_budget"]["enabled"] is True
     assert s["co2_budget"]["annual_budget"] == pytest.approx(0.2e6)
     assert s["target_re_penetration"] == pytest.approx(0.4)
+    # Each year of the model keeps its own target (0 in 2030: none)
+    assert s["target_re_penetration_by_year"] == pytest.approx({2031: 0.2, 2032: 0.4})
     assert _notes(rep, "approximated", "co2_soft")
     _, cfg, _ = _imported(tmp_path / "b", (sets, p), co2_cap="first",
                           target_re_penetration=0.0)
     s = cfg["systems"][R]
     assert s["co2_budget"]["annual_budget"] == pytest.approx(0.3e6)
     assert s["target_re_penetration"] == 0.0
+    assert not s.get("target_re_penetration_by_year")
 
 
 def test_yearly_investment_limits_are_custom_constraints(tmp_path):

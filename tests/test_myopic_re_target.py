@@ -15,7 +15,18 @@ from test_runner import (  # noqa: E402
     _create_orchestrator, _make_esfex_config, _make_generator, _make_system_config)
 
 from esfex.config.schema import MasterProblemConfig  # noqa: E402
-from esfex.runner import re_target_trajectory  # noqa: E402
+from esfex.runner import (  # noqa: E402
+    re_declared_targets,
+    re_target_positions,
+)
+from esfex.runner import re_target_trajectory as _trajectory  # noqa: E402
+
+
+def re_target_trajectory(initial, target, num_years, min_inc, max_inc):
+    """The myopic path to one target, in the last year."""
+    return _trajectory(initial, {num_years: target} if target > 0 else {},
+                       num_years, min_inc, max_inc)
+
 from esfex.utils.temporal import HOURS_STD_YEAR  # noqa: E402
 
 
@@ -53,19 +64,49 @@ def test_year_one_target_is_not_below_the_increment_floor():
     assert path[-1] == pytest.approx(0.8)
 
 
+def test_path_between_declared_years():
+    """A myopic path joins the initial share and each declared year by
+    straight lines, and asks nothing after the last one."""
+    years = list(range(2025, 2033))
+    targets = re_target_positions(1.0, {2027: 0.4, 2031: 0.8, 2020: 0.2}, years)
+    # The year before the plan is left out; target_re_penetration is not used
+    assert targets == {3: 0.4, 7: 0.8}
+    assert _trajectory(0.1, targets, 8, 0.0, 1.0) == pytest.approx(
+        [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.0])
+    # A year after the plan sets the line the plan's years follow
+    assert _trajectory(0.0, re_target_positions(1.0, {2034: 1.0}, years), 4, 0.0, 1.0
+                       ) == pytest.approx([0.1, 0.2, 0.3, 0.4])
+    # A minimum increment keeps its floor after the last declared year
+    assert _trajectory(0.1, {1: 0.5}, 3, 0.05, 1.0) == pytest.approx([0.5, 0.2, 0.25])
+
+
+def test_declared_years_only_under_perfect_foresight():
+    years = list(range(2025, 2031))
+    # target_re_penetration: the last year
+    assert re_target_positions(0.8, {}, years) == {6: 0.8}
+    assert re_target_positions(0.0, {}, years) == {}
+    assert re_declared_targets(0.1, {6: 0.8}, 6, 0.0, 1.0) == [0.0] * 5 + [0.8]
+    assert re_declared_targets(0.1, {3: 0.4, 6: 0.8}, 6, 0.0, 1.0) == [
+        0.0, 0.0, 0.4, 0.0, 0.0, 0.8]
+    # Never above what the maximum increment reaches from the initial share
+    assert re_declared_targets(0.1, {3: 0.4, 6: 0.8}, 6, 0.0, 0.05) == pytest.approx(
+        [0.0, 0.0, 0.25, 0.0, 0.0, 0.4])
+    # The floor of a minimum increment is asked for every year
+    assert re_declared_targets(0.1, {2: 0.4}, 3, 0.05, 1.0) == pytest.approx([0.15, 0.4, 0.25])
+    assert re_declared_targets(0.9, {}, 3, 0.05, 1.0) == pytest.approx([0.95, 1.0, 1.0])
+
+
 @pytest.mark.julia
-def test_trajectory_matches_the_julia_master():
+def test_declared_targets_match_the_julia_master():
     from esfex.bridge.julia_setup import get_esfex_module
 
     ESFEX = get_esfex_module()
     for init, target, years, lo, hi in [(0.1, 0.9, 6, 0.01, 0.10),
                                         (0.0, 0.3, 4, 0.12, 1.0),
                                         (0.2, 0.5, 3, 0.0, 1.0)]:
-        jl, prev = [], init
-        for y in range(1, years + 1):
-            prev = float(ESFEX._compute_year_target(y, years, init, target, lo, hi, prev))
-            jl.append(prev)
-        assert re_target_trajectory(init, target, years, lo, hi) == pytest.approx(jl)
+        jl = [float(ESFEX.declared_re_target(y, target if y == years else 0.0, init, lo, hi))
+              for y in range(1, years + 1)]
+        assert re_declared_targets(init, {years: target}, years, lo, hi) == pytest.approx(jl)
 
 
 def test_each_myopic_year_gets_its_trajectory_target(tmp_path):
@@ -294,17 +335,38 @@ def _foresight_targets(tmp_path, achieved, **system):
 def test_foresight_hands_the_dispatch_its_target_not_the_share_the_plan_reached(tmp_path):
     """The dispatch got the RE share the master's plan reached on its own
     days as its target, in perfect foresight only: a target even without
-    one, and never the configured path."""
+    one, and never the configured target. Only the declared years ask."""
     achieved = [0.44, 0.45, 0.46, 0.47]
-    # No renewables: initial share 0 (year 0), linear to 0.6 over four years
     assert _foresight_targets(
         tmp_path, achieved, target_re_penetration=0.6, min_annual_increment=0.0,
-        max_annual_increment=1.0) == {
-            y: pytest.approx(v) for y, v in zip(range(2025, 2029), (0.15, 0.30, 0.45, 0.6))}
+        max_annual_increment=1.0) == {2025: 0.0, 2026: 0.0, 2027: 0.0, 2028: 0.6}
+    # The declared years in place of the last one
+    assert _foresight_targets(
+        tmp_path, achieved, target_re_penetration=0.6, min_annual_increment=0.0,
+        max_annual_increment=1.0, target_re_penetration_by_year={2026: 0.2, 2027: 0.5}) == {
+            2025: 0.0, 2026: 0.2, 2027: 0.5, 2028: 0.0}
     # Without a target the dispatch gets none, whatever the plan reached
     assert _foresight_targets(
         tmp_path, achieved, target_re_penetration=0.0, min_annual_increment=0.0,
         max_annual_increment=1.0) == dict.fromkeys(range(2025, 2029), 0.0)
+
+
+def test_targets_outside_the_plan_are_told(tmp_path, caplog):
+    caplog.set_level("WARNING", logger="esfex.runner")
+    asked = _foresight_targets(tmp_path, [0.4] * 4, min_annual_increment=0.0,
+                               target_re_penetration_by_year={2040: 0.7, 2050: 1.0})
+    assert asked == dict.fromkeys(range(2025, 2029), 0.0)
+    # The run reads the systems of its configuration
+    orch = _create_orchestrator(_make_esfex_config(
+        _make_system_config().model_copy(
+            update={"target_re_penetration_by_year": {2040: 0.7, 2050: 1.0}})),
+        tmp_path=tmp_path)
+    caplog.clear()
+    orch._warn_re_targets_outside_plan([2025, 2026])
+    assert "names 2040, 2050, outside the planned years 2025-2026" in caplog.text
+    caplog.clear()
+    orch._warn_re_targets_outside_plan(list(range(2025, 2041)))
+    assert not caplog.records
 
 
 def test_one_rule_hands_the_targets_to_the_dispatch():
