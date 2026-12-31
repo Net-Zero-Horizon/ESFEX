@@ -281,6 +281,20 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **A unit's risk coefficient counts in every hour.** `risk_coefficient`
+  is the share of the year a generator, a battery or what a technology
+  builds is expected in service despite the natural hazards. It entered
+  the plan only through the capacity adequacy rule (off by default) and
+  never the dispatch. It now multiplies the unit's availability in every
+  hour of the plan and of the dispatch, and with it the reserve the unit
+  can hold, its curtailment, the initial renewable share and the firm
+  capacity of the adequacy rule, which no longer applies it apart. It
+  also multiplies the minimum output of a generator. **A case with
+  coefficients below 1 gives other results; one without them gives the
+  same.** In a 10-year plan of a 136-node case whose units are out of
+  service for less than 1 % of the year on average, the plan's cost
+  rises by 1.6 %. See
+  [Risk & Resilience](../formulation/risk-resilience.md#61-hazard-aware-capacity-constraints).
 - **Perfect foresight asks for the renewable target only in its years.**
   The master drew a straight line from the initial share to
   `target_re_penetration` and asked every year for its point on it, a yearly
@@ -322,10 +336,9 @@ Per-release notes are also published on the
   load shedding from 11.7 to 9.5 GWh for 644 M$ more a year. In an earlier
   year, limited by the budget, it took it from 258 to 137 GWh by
   overrunning that budget by 7.8 thousand M$ over the horizon instead of
-  4.7; without a budget, the plan without the rule left 2 GWh. The units'
-  `risk_coefficient` enters the plan only through this rule: a run warns
-  when a configuration sets one below 1, `storage_firm_hours` or a
-  `reserve_margin` that the plan does not read.
+  4.7; without a budget, the plan without the rule left 2 GWh. A run warns
+  when a configuration sets `storage_firm_hours` or a `reserve_margin` that
+  the plan does not read.
   An imported PyPSA network has the rule only with the import option
   `reserve_margin` (now empty by default; the Studio's import dialog has a
   **No margin** box), and an imported OSeMOSYS model only when it has a

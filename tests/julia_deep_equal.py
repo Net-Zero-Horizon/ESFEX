@@ -1,6 +1,6 @@
 """Equality of two Julia values field by field, for tests.
 
-A profile is compared by its data and its bus count, arrays and numbers by
+A profile is compared by its data, its bus count and its share in service, arrays and numbers by
 value (``isequal``: a NaN equals a NaN), structs and dictionaries entry by
 entry.
 """
@@ -8,7 +8,8 @@ entry.
 _MODULE = """
 module TestDeepEqual
 import ..ESFEX
-same(a::ESFEX.UnitProfile, b::ESFEX.UnitProfile) = a.buses == b.buses && isequal(a.data, b.data)
+same(a::ESFEX.UnitProfile, b::ESFEX.UnitProfile) =
+    a.buses == b.buses && isequal(a.data, b.data) && isequal(a.share, b.share)
 same(a::AbstractArray{<:Number}, b::AbstractArray{<:Number}) = typeof(a) == typeof(b) && isequal(a, b)
 same(a::AbstractArray, b::AbstractArray) =
     typeof(a) == typeof(b) && size(a) == size(b) && all(same(a[i], b[i]) for i in eachindex(a))

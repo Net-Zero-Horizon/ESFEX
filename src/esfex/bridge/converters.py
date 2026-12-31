@@ -104,6 +104,39 @@ from esfex.config.schema import (
 )
 
 
+def share_in_service(risk_coefficient, power, num_nodes: int) -> list[float]:
+    """Share of a unit's capacity expected in service at each node despite the
+    natural hazards: its ``risk_coefficient`` (one value holds at every node,
+    a node without one gets 1.0). Where the unit has no *power* it is 1.0: the
+    Studio writes a coefficient of 0 at those nodes."""
+    risk = [float(r) for r in (risk_coefficient or [1.0])]
+    power = _per_node(list(power), num_nodes)
+    risk = risk * num_nodes if len(risk) == 1 else risk + [1.0] * (num_nodes - len(risk))
+    return [r if p > 0 else 1.0 for r, p in zip(risk, power)]
+
+
+def _share_per_bus(share: list[float], bus_to_node: Optional[list],
+                   bus_per_node: Optional[dict] = None) -> list[float]:
+    """:func:`share_in_service` on the buses: every bus has its node's share,
+    and the bus that holds a node's capacity (``bus_per_node``) that node's,
+    whatever the node it is at."""
+    if bus_to_node is None:
+        return share
+    out = [share[n] if n < len(share) else 1.0 for n in bus_to_node]
+    for node, bus in (bus_per_node or {}).items():
+        if bus is not None and 0 <= bus < len(out) and node < len(share) and share[node] < 1.0:
+            out[bus] = share[node]
+    return out
+
+
+def _derated(profile: Any, share: Any) -> Any:
+    """The Julia availability *profile* with every step × the unit's share in
+    service per bus (a Julia vector)."""
+    from esfex.bridge.julia_setup import get_julia
+
+    return jl_once(get_julia(), "ESFEX.in_service")(profile, share)
+
+
 def py_to_julia_vector(arr: Union[np.ndarray, list]) -> Any:
     """
     Convert a Python list or 1D numpy array to a Julia Vector.
@@ -1551,8 +1584,10 @@ def generator_with_profiles(
 
 
 _WITH_GENERATOR_PROFILES = (
-    "(g, a, i) -> ESFEX.with_fields(g; availability = a, reservoir_inflow = i)")
-_WITH_BATTERY_AVAILABILITY = "(b, a) -> ESFEX.with_fields(b; availability = a)"
+    "(g, a, i) -> ESFEX.with_fields(g; reservoir_inflow = i,"
+    " availability = ESFEX.in_service(a, g.risk_coefficient))")
+_WITH_BATTERY_AVAILABILITY = (
+    "(b, a) -> ESFEX.with_fields(b; availability = ESFEX.in_service(a, b.risk_coefficient))")
 
 
 def generator_static(
@@ -1566,14 +1601,21 @@ def generator_static(
     the unit has that does not depend on the window;
     :func:`generator_with_profiles` gives it a window's profiles. The
     arguments are those of :func:`convert_generator_config`.
+
+    Its availability, these ones or a window's profile, counts × the share of
+    the unit in service despite the hazards (:func:`share_in_service`), and so
+    does its minimum output: the units out of service give neither.
     """
     from esfex.bridge.julia_setup import get_esfex_module
 
     ESFEX = get_esfex_module()
 
     num_nodes = len(gen.rated_power)
-    jl_availability = availability_profile(None, num_nodes, bus_to_node)
+    share = share_in_service(gen.risk_coefficient, gen.rated_power, num_nodes)
+    jl_share = py_to_julia_vector(_share_per_bus(share, bus_to_node, bus_per_node))
+    jl_availability = _derated(availability_profile(None, num_nodes, bus_to_node), jl_share)
     jl_inflow = inflow_profile(None, HOURS_STD_YEAR, num_nodes, bus_to_node)
+    min_power_node = [float(m) * s for m, s in zip(gen.min_power, share)]
 
     # Convert min_up and min_down to float arrays (Julia expects Float64)
     min_up_float = [float(x) for x in gen.min_up]
@@ -1622,7 +1664,7 @@ def generator_static(
 
         # Capacity fields: physical unit at one bus
         rated_power = cap(gen.rated_power)
-        min_power = cap(gen.min_power)
+        min_power = cap(min_power_node)
         start_up_cost = cap(gen.start_up_cost)
         inertia_arr = cap(gen.inertia)
         decomm_cost = cap(decommissioning_cost)
@@ -1654,7 +1696,7 @@ def generator_static(
         r_inv_max = prop(res_inv_max)
     else:
         rated_power = gen.rated_power
-        min_power = gen.min_power
+        min_power = min_power_node
         start_up_cost = gen.start_up_cost
         inertia_arr = gen.inertia
         decomm_cost = decommissioning_cost
@@ -1722,10 +1764,7 @@ def generator_static(
         gen.reservoir_spillage_allowed,
         py_to_julia_vector(r_inv_cost),
         py_to_julia_vector(r_inv_max),
-        py_to_julia_vector(
-            prop(getattr(gen, 'risk_coefficient', [1.0]))
-            if bus_to_node else getattr(gen, 'risk_coefficient', [1.0])
-        ),
+        jl_share,
         py_to_julia_vector(
             prop(getattr(gen, 'reservoir_min_release', None) or [0.0])
             if bus_to_node
@@ -1859,6 +1898,10 @@ def battery_static(
         throughput_degradation_cost = [0.0] * num_nodes
 
     soc_min = [1 - dod for dod in bat.max_DoD]
+    # Share in service despite the hazards, × its availability
+    jl_share = py_to_julia_vector(_share_per_bus(
+        share_in_service(bat.risk_coefficient, bat.MaxDischargePower, num_nodes),
+        bus_to_node, bus_per_node))
 
     # --- Expand per-node → per-bus when multi-bus ---
     if bus_to_node is not None:
@@ -1945,15 +1988,13 @@ def battery_static(
         current_type,
         py_to_julia_vector(degrad),
         py_to_julia_vector(tp_degrad_cost),
-        py_to_julia_vector(
-            prop(getattr(bat, 'risk_coefficient', [1.0]))
-            if bus_to_node else getattr(bat, 'risk_coefficient', [1.0])
-        ),
+        jl_share,
         py_to_julia_vector(ramp_up),
         py_to_julia_vector(ramp_down),
         py_to_julia_vector(fixed_cost),
         bool(bat.reservable),
-        py_to_julia_profile(_storage_availability_matrix(None, num_nodes, bus_to_node)),
+        _derated(py_to_julia_profile(
+            _storage_availability_matrix(None, num_nodes, bus_to_node)), jl_share),
         bool(bat.inter_period_linking),
     )
 
@@ -2034,13 +2075,15 @@ def convert_technology_config(
         degradation = tech.degradation_rate
         decomm_cost = decommissioning_cost
 
+    jl_share = py_to_julia_vector(_share_per_bus(
+        share_in_service(tech.risk_coefficient, tech.invest_max_power, num_nodes), bus_to_node))
     return ESFEX.TechnologyConfig(
         tech.name,
         tech.type,
         tech.fuel,
         py_to_julia_vector(invest_cost),
         py_to_julia_vector(invest_max),
-        py_to_julia_profile(availability_for_julia(availability)),
+        _derated(py_to_julia_profile(availability_for_julia(availability)), jl_share),
         py_to_julia_vector(eff_rated),
         py_to_julia_vector(eff_min),
         py_to_julia_vector(ramp_up),
@@ -2059,10 +2102,7 @@ def convert_technology_config(
         float(tech.frequency_hz),
         str(tech.current_type),
         tech.reservable,
-        py_to_julia_vector(
-            prop(getattr(tech, 'risk_coefficient', [1.0]))
-            if bus_to_node else getattr(tech, 'risk_coefficient', [1.0])
-        ),
+        jl_share,
         int(tech.lead_time),
     )
 
@@ -2135,6 +2175,9 @@ def convert_battery_technology_config(
         ramp_down = _per_node(bat_tech.ramp_down, num_nodes)
         fixed_cost = _per_node(bat_tech.fixed_cost, num_nodes)
 
+    jl_share = py_to_julia_vector(_share_per_bus(
+        share_in_service(bat_tech.risk_coefficient, bat_tech.invest_max_power, num_nodes),
+        bus_to_node))
     return ESFEX.BatteryTechnologyConfig(
         bat_tech.name,
         py_to_julia_vector(inv_cost_power),
@@ -2156,15 +2199,13 @@ def convert_battery_technology_config(
         bat_tech.spillage,
         str(bat_tech.current_type),
         py_to_julia_vector(decomm_cost),
-        py_to_julia_vector(
-            prop(getattr(bat_tech, 'risk_coefficient', [1.0]))
-            if bus_to_node else getattr(bat_tech, 'risk_coefficient', [1.0])
-        ),
+        jl_share,
         py_to_julia_vector(ramp_up),
         py_to_julia_vector(ramp_down),
         py_to_julia_vector(fixed_cost),
         bool(bat_tech.reservable),
-        py_to_julia_profile(_storage_availability_matrix(availability, num_nodes, bus_to_node)),
+        _derated(py_to_julia_profile(
+            _storage_availability_matrix(availability, num_nodes, bus_to_node)), jl_share),
         bool(bat_tech.inter_period_linking),
         int(bat_tech.lead_time),
     )

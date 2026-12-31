@@ -2944,7 +2944,8 @@ function existing_vre_available(input::MasterProblemInput, y_idx::Int,
             node = input.network.bus_to_node[b]
             for t in 1:hours
                 h = start_hour + t - 1
-                avail = rows == 0 ? 1.0 : gen.availability[mod1(h, rows), b]
+                avail = rows == 0 ? share_in_service(gen.availability, b) :
+                        gen.availability[mod1(h, rows), b]
                 out[s] += power * avail *
                           master_outage_factor(input.gen_outage_factors, g, node, h)
             end
@@ -3275,16 +3276,18 @@ capacity credit: 0 for solar); for any other unit (thermal, biomass,
 reservoir hydro, storage), its mean availability over the node's peak
 period `peak_steps` (`adequacy_peak_steps`), so derates, outages and
 seasons the profile holds count, × its scheduled-outage factor `outage(t)`
-at each peak step (`master_outage_factor`). 1.0 without a profile or
-outage.
+at each peak step (`master_outage_factor`). Without a profile or outage, the
+share of the unit in service despite the hazards (`share_in_service`), which
+a profile holds already.
 """
 function firm_capacity_credit(availability::AbstractMatrix, b::Int, peak_steps;
                               variable::Bool, outage = t -> 1.0)
+    share = b > size(availability, 2) ? 1.0 : share_in_service(availability, b)
     (size(availability, 1) == 0 || b > size(availability, 2)) &&
-        return isempty(peak_steps) || variable ? 1.0 :
-               sum(outage(t) for t in peak_steps) / length(peak_steps)
+        return isempty(peak_steps) || variable ? share :
+               share * sum(outage(t) for t in peak_steps) / length(peak_steps)
     variable && return minimum(@view availability[:, b])
-    isempty(peak_steps) && return 1.0
+    isempty(peak_steps) && return share
     n = size(availability, 1)
     return sum(availability[mod1(t, n), b] * outage(t) for t in peak_steps) / length(peak_steps)
 end
@@ -3307,15 +3310,15 @@ Add capacity adequacy constraints ensuring total capacity meets peak demand.
 This is a simplified planning constraint that requires, per node:
   local_capacity + imports - exports >= peak_demand * reserve_margin
 
-Capacity counts at its firm share (`firm_capacity_credit`) × risk
-coefficient: variable renewables at their capacity credit, every other
-generator, technology and storage unit at its mean availability over the
-node's peak period. A battery (existing, life-extended or built from a
-battery technology) counts at most the power its usable energy sustains
-over the critical period, min(power, usable energy / H) with H =
-`master_storage_firm_hours` and usable energy = energy × (soc_max − soc_min)
-× discharge efficiency (`usable_energy_ratio`): a short battery cannot carry
-a long low-renewable night at full power.
+Capacity counts at its firm share (`firm_capacity_credit`): variable
+renewables at their capacity credit, every other generator, technology and
+storage unit at its mean availability over the node's peak period, which
+holds the share of it in service despite the hazards. A battery (existing,
+life-extended or built from a battery technology) counts at most the power
+its usable energy sustains over the critical period, min(power, usable
+energy / H) with H = `master_storage_firm_hours` and usable energy = energy
+× (soc_max − soc_min) × discharge efficiency (`usable_energy_ratio`): a
+short battery cannot carry a long low-renewable night at full power.
 
 Imports between two nodes are limited to the transfer capacity between
 their buses: the branches of the network the master's days use
@@ -3431,18 +3434,15 @@ function add_capacity_adequacy_constraints!(
                         variable = is_variable_renewable(gen, n),
                         outage = t -> master_outage_factor(input.gen_outage_factors, g, ni, t))
 
-                    # Risk coefficient: geographic hazard derating (default 1.0)
-                    risk_coef = n <= length(gen.risk_coefficient) ? gen.risk_coefficient[n] : 1.0
-
                     # Existing: active within its lifetime, with degradation
                     if in_lifetime(age_at_year, lifetime) && rated_power > 0
                         deg_factor = (1.0 - degradation_rate) ^ age_at_year
-                        add_to_expression!(total_capacity, rated_power * deg_factor * capacity_credit * risk_coef)
+                        add_to_expression!(total_capacity, rated_power * deg_factor * capacity_credit)
                     elseif rated_power > 0
                         # Past lifetime: capacity from life extension variable (if any)
                         life_ext_var = vars.gen_life_extension[y_idx][g][n]
                         if life_ext_var !== nothing
-                            add_to_expression!(total_capacity, life_ext_var, capacity_credit * risk_coef)
+                            add_to_expression!(total_capacity, life_ext_var, capacity_credit)
                         end
                     end
 
@@ -3454,15 +3454,14 @@ function add_capacity_adequacy_constraints!(
                     bat = input.batteries[b]
                     base_power = bat.max_discharge_power[n]
 
-                    bat_risk = n <= length(bat.risk_coefficient) ? bat.risk_coefficient[n] : 1.0
-                    bat_risk *= firm_capacity_credit(bat.availability, n, peak; variable = false,
+                    credit = firm_capacity_credit(bat.availability, n, peak; variable = false,
                         outage = t -> master_outage_factor(input.bat_outage_factors, b, 0, t))
                     # Firm share of its power: min(1, usable energy / H / power);
                     # degradation and life extension keep its energy-to-power ratio
                     firm_share = base_power > 0 ? min(1.0,
                         usable_energy_ratio(bat, n) * bat.capacity[n] / base_power / firm_h) : 0.0
                     base_power > 0 && add_to_expression!(total_capacity,
-                        battery_power_in_service(vars, bat, b, n, y_idx), firm_share * bat_risk)
+                        battery_power_in_service(vars, bat, b, n, y_idx), firm_share * credit)
                 end
 
             end
@@ -3474,10 +3473,8 @@ function add_capacity_adequacy_constraints!(
                 credit = 0.0
                 for (n, w) in zip(site.buses, site.shares)
                     b2n[n] == ni || continue
-                    tech_cc = firm_capacity_credit(tech.availability, n, peak;
+                    credit += w * firm_capacity_credit(tech.availability, n, peak;
                         variable = is_variable_renewable(tech, n))
-                    tech_risk = n <= length(tech.risk_coefficient) ? tech.risk_coefficient[n] : 1.0
-                    credit += w * tech_cc * tech_risk
                 end
                 credit == 0 || add_to_expression!(total_capacity, credit,
                     tech_site_capacity(vars, input, t, s, y_idx; state = false))
@@ -3490,9 +3487,8 @@ function add_capacity_adequacy_constraints!(
                 credit = 0.0
                 for (n, w) in zip(site.buses, site.shares)
                     b2n[n] == ni || continue
-                    btech_risk = n <= length(btech.risk_coefficient) ? btech.risk_coefficient[n] : 1.0
-                    credit += w * btech_risk *
-                        firm_capacity_credit(btech.availability, n, peak; variable = false)
+                    credit += w * firm_capacity_credit(btech.availability, n, peak;
+                        variable = false)
                 end
                 credit == 0 || add_to_expression!(total_capacity, credit, bat_tech_firm[(bt, s)])
             end
@@ -4359,7 +4355,7 @@ has_outage(factors::AbstractDict, unit::Int) =
 the day) with their scheduled outages folded in: each step `t` of a unit
 with a window is × `master_outage_factor` at master step `start_hour + t - 1`,
 as the dispatch multiplies its availability by `compile_outage_factor`. A
-unit without a profile gets one (all ones before the outage).
+unit without a profile gets one (its share in service before the outage).
 """
 function with_day_outages(units::AbstractVector, factors::AbstractDict,
                           nodes_of_bus::AbstractVector{Int}, start_hour::Int, hours::Int)
@@ -4368,7 +4364,8 @@ function with_day_outages(units::AbstractVector, factors::AbstractDict,
         has_outage(factors, i) || return u
         m = u.availability
         nb = length(nodes_of_bus)
-        a = size(m, 1) == 0 ? ones(hours, nb) : Matrix{Float64}(m)
+        a = size(m, 1) == 0 ? [share_in_service(m, b) for _ in 1:hours, b in 1:nb] :
+            Matrix{Float64}(m)
         for t in 1:min(hours, size(a, 1)), b in 1:min(nb, size(a, 2))
             a[t, b] *= master_outage_factor(factors, i, nodes_of_bus[b], start_hour + t - 1)
         end
@@ -4414,13 +4411,14 @@ end
     tech_availability_at(tech, hour, b) -> Float64
 
 Availability of technology `tech` at bus `b` in master step `hour`
-(wrapping around a shorter profile; 1.0 without a profile): the capacity
+(wrapping around a shorter profile; its share in service without one,
+`share_in_service`): the capacity
 factor of a renewable, the derates and outages of a dispatchable unit, as
 the generator it becomes in the dispatch gets them.
 """
 function tech_availability_at(tech, hour::Int, b::Int)
     m = tech.availability
-    return size(m, 1) == 0 ? 1.0 : m[mod1(hour, size(m, 1)), b]
+    return size(m, 1) == 0 ? share_in_service(m, b) : m[mod1(hour, size(m, 1)), b]
 end
 
 """
@@ -4451,7 +4449,7 @@ function master_unit_reserve_terms(input::MasterProblemInput, start_hour::Int,
     out = Tuple{Symbol, Int, Float64, Float64}[]
     contribution = input.dynamic_reserve_contribution
     hour = start_hour + ts - 1
-    at_hour(m) = size(m, 1) == 0 ? 1.0 : m[mod1(hour, size(m, 1)), b]
+    at_hour(m) = size(m, 1) == 0 ? share_in_service(m, b) : m[mod1(hour, size(m, 1)), b]
     for (t, tech) in enumerate(input.technologies)
         (tech.reservable && !is_variable_renewable(tech, b)) || continue
         push!(out, (:tech, t, tech_availability_at(tech, hour, b), contribution))
@@ -4520,7 +4518,8 @@ function master_unit_headroom(input::MasterProblemInput, start_hour::Int, tech_o
         unit = get!(held, (bt, s, ts)) do
             hour = start_hour + ts - 1
             m = btech.availability
-            a = site_value(bb -> size(m, 1) == 0 ? 1.0 : m[mod1(hour, size(m, 1)), bb], site)
+            a = site_value(bb -> size(m, 1) == 0 ? share_in_service(m, bb) :
+                                 m[mod1(hour, size(m, 1)), bb], site)
             floor = site_value(site, btech.soc_min) * bt_site_energy(bt, s)
             tag = "bt$(bt)_n$(site.node)_ts$(ts)$(suffix)"
             e_r, e_c = battery_reserve_energy(tau, tres, η_c, η_d)
