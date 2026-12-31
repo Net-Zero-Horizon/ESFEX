@@ -282,6 +282,15 @@ Per-release notes are also published on the
   days a year, the line made the objective 6.4 % higher than the target in
   the last year alone, for 2.6 % less fossil generation over the horizon.
 
+- **The minimum increment stops at the target.** The floor of
+  `min_annual_increment` rose every year up to 100 %, whatever the target:
+  a system at 28 % with a target of 30 % in 26 years was asked for 54 % in
+  the last one with the default point a year, and paid
+  `fre_penetration_loss` for what it missed. It now stops at the highest
+  target of the system, and so does the path of a myopic plan. Without a
+  target it still rises to 100 %. A myopic plan whose target is below its
+  initial share is asked for the target; it was asked to hold the share.
+
 - **The plan has no firm-capacity rule unless the system asks for it.** The
   master required, in every plan, firm capacity for each node's peak
   demand × `reserve_margin` (1.15 by default), on top of the capacity its

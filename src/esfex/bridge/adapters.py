@@ -3227,7 +3227,8 @@ class MasterProblemAdapter:
             max_re_increment: Maximum annual RE penetration increment
             re_target_override: RE targets {(system, year): share}, both
                 1-based, in place of ``target_re_penetration`` in the last
-                year (0: none that year)
+                year and of the floor of ``min_re_increment`` (0: none
+                that year)
             re_share_anchor: renewable generation over demand per system the
                 year before the first modelled year, from which
                 max_re_increment caps the growth (myopic mode: what the

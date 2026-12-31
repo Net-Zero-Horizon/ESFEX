@@ -588,7 +588,7 @@ A target is never above what the largest yearly step reaches from the initial sh
 \rho^{line}_{\sigma,y} = \rho_a + \frac{y - y_a}{y_b - y_a}\,(\rho_b - \rho_a) \quad (y_a < y \leq y_b) \tag{RE-1m}
 \]
 
-with the step from the previous year's target (year 0's for year 1) clamped to \([\Delta\rho^{min}, \Delta\rho^{max}]\), and the target never above 1 (the minimum step can otherwise push the path past 100 %). A declared year after the last planned one still sets the line the plan's years follow; after the last declared year nothing is asked. RE-3 has the bounds of a myopic year (below).
+with the step from the previous year's target (year 0's for year 1) clamped to \([\Delta\rho^{min}, \Delta\rho^{max}]\), and the target never above the highest one declared, \(\bar\rho_\sigma\) of RE-3a (the minimum step would otherwise push the path past it). A declared year after the last planned one still sets the line the plan's years follow; after the last declared year nothing is asked. RE-3 has the bounds of a myopic year (below).
 
 Earlier versions asked for the straight line in every year under perfect foresight too, a yearly policy no configuration had declared. In a 26-year plan of a 136-node case with a 100 % target in the last year, a shortfall priced at the value of lost load and five modelled days a year, the line made the objective 6.4 % higher than the target in the last year alone, most of it the penalties of early years' shortfalls and of load shed for lack of budget, for 2.6 % less fossil generation over the horizon.
 
@@ -616,11 +616,13 @@ In a master with representative days or TSAM periods \(\rho_{\sigma,y}\) is this
 
 It is not the RE share of RE-2 (that is \(E^{RE}/G\), a ratio of two decisions) and has no upper bound. In a stochastic master it is the probability-weighted generation over the weighted demand. The reported share (`re_penetration_by_year`, §12) is the achieved \(E^{RE}/G\), probability-weighted in a stochastic master; \(\rho\) itself is reported as `re_demand_share_by_system`.
 
-**RE-3: RE increment bounds.** The minimum increment sets a floor that the share must reach or pay the shortfall of RE-2 for, a straight line from the initial share (clamped to \([0, 1]\)) that stops at 100 %:
+**RE-3: RE increment bounds.** The minimum increment sets a floor that the share must reach or pay the shortfall of RE-2 for, a straight line from the initial share (clamped to \([0, 1]\)) that stops at \(\bar\rho_\sigma\), the highest share the system declares for the first planned year or later, or at 100 % when it declares none:
 
 \[
-F_{\sigma,y} = \min\!\big(\rho^{init}_\sigma + y\,\Delta\rho^{min},\, 1\big) \tag{RE-3a}
+F_{\sigma,y} = \min\!\big(\rho^{init}_\sigma + y\,\Delta\rho^{min},\; \bar\rho_\sigma\big), \qquad \bar\rho_\sigma = \max_{y'} \rho^{target}_{\sigma,y'} \;\text{ or }\; 1 \tag{RE-3a}
 \]
+
+A minimum increment leads to a target; it does not ask for more. Earlier versions stopped it only at 100 %: from 28 % to a target of 30 % in 26 years, the default point a year asked for 54 % in the last one.
 
 The maximum increment caps the growth of the **actual** renewable generation, as a share of demand \(\rho_{\sigma,y}\) (RE-2b), over the previous year's (`re_max_increment_s{σ}_y{y}`), year 1 over the initial share \(\rho^{0}_\sigma\) (clamped to \([0, 1]\)):
 
@@ -649,7 +651,7 @@ of the year's available existing energy (\(D\) is the cap's base): \(\theta_{\si
 
 Earlier versions bounded the increments of a *credited* share \(\rho_{\sigma,y} D_{\sigma,y} \leq E^{RE}_{\sigma,y} + s^{re}_{\sigma,y}\) that the master could set as low as it liked, so \(\Delta\rho^{max}\) never limited the renewable energy: a myopic master of Cuba went from a 5 % share to 89 % in its first year.
 
-In myopic planning, year \(k\) (0-based) anchors the floor at \(\min(\rho^{init}_\sigma + k\,\Delta\rho^{min},\, 1)\), where the perfect-foresight chain stands the year before, so its one-year master gets the floor \(F_{\sigma,k+1}\) perfect foresight places on that year; the share reached in earlier years does not move it. The cap RE-3b of year \(k\) is measured from the renewable share of demand the year before achieved, clamped to \([0, 1]\) (`re_share_anchor`, from `re_demand_share_by_system`; year 0: the initial share). In Benders the same bounds are in each year's subproblem, the cap measured from the master's share of the year before ([§11b](#11b-benders-decomposition)).
+In myopic planning, the target of a year (RE-1m) is never below the floor \(F_{\sigma,y}\) perfect foresight places on it; the share reached in earlier years moves neither. The cap RE-3b of year \(k\) is measured from the renewable share of demand the year before achieved, clamped to \([0, 1]\) (`re_share_anchor`, from `re_demand_share_by_system`; year 0: the initial share). In Benders the same bounds are in each year's subproblem, the cap measured from the master's share of the year before ([§11b](#11b-benders-decomposition)).
 
 The dispatch of the planned years holds the cap too, each year measured from the renewable share of demand its own year before reached ([RE-2](operational-dispatch.md#re-2-growth-cap-of-the-renewable-share)). The master sees the year through its representative and critical days; the dispatch runs every hour, and where it could use more of the fleet's renewable energy than the plan counted, the year's share would grow by more than \(\Delta\rho^{max}\).
 

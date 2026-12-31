@@ -2817,7 +2817,8 @@ Input configuration for the Master Problem (capacity expansion planning).
 - `target_re_penetration::Float64`: Target RE penetration (final year)
 - `initial_re_penetration::Float64`: Initial RE penetration (first year)
 - `min_re_increment`, `max_re_increment`: RE-3 bounds. The minimum sets a
-  floor `initial + y × min` on the share (`re_required_share`); the maximum
+  floor `initial + y × min` on the share, up to the target
+  (`re_increment_floor`); the maximum
   caps the growth of the renewable generation as a share of demand over the
   previous year's (`add_re_growth_cap!`). With `system_node_ranges`, each
   system's own target and increments (`SystemNodeRange`) replace these three

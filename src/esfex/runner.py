@@ -1123,10 +1123,14 @@ def re_target_positions(target: float, by_year: Optional[dict[int, float]],
     return {len(years): float(target)} if target > 0 else {}
 
 
-def _re_floor(initial: float, min_inc: float, y: int) -> float:
+def _re_floor(initial: float, min_inc: float, y: int, highest: float) -> float:
     """The share the minimum increment asks of year *y* (1-based), RE-3a
-    (the Julia ``re_increment_floor``); 0 without a minimum increment."""
-    return min(min(max(initial, 0.0), 1.0) + y * min_inc, 1.0) if min_inc > 0 else 0.0
+    (the Julia ``re_increment_floor``): *min_inc* a year from *initial*, up
+    to the *highest* target of the system or, without one (0), to 100 %; 0
+    without a minimum increment."""
+    if min_inc <= 0:
+        return 0.0
+    return min(min(max(initial, 0.0), 1.0) + y * min_inc, highest if highest > 0 else 1.0)
 
 
 def re_declared_targets(initial: float, targets: dict[int, float], num_years: int,
@@ -1135,10 +1139,12 @@ def re_declared_targets(initial: float, targets: dict[int, float], num_years: in
     *targets* (``re_target_positions``) in its own year and nothing in the
     others, whose shares the plan chooses knowing the targets ahead. A
     target is never above what *max_inc* a year from *initial* reaches, and
-    with a minimum increment every year asks at least its floor (RE-3a).
-    The Julia ``calculate_target_ratios`` gives the same for a target in the
+    with a minimum increment every year asks at least its floor (RE-3a),
+    which stops at the highest target. The Julia ``calculate_target_ratios``
+    gives the same for a target in the
     last year."""
-    return [max(_re_floor(initial, min_inc, y),
+    highest = max(targets.values(), default=0.0)
+    return [max(_re_floor(initial, min_inc, y, highest),
                 min(targets.get(y, 0.0), initial + y * max_inc, 1.0))
             for y in range(1, num_years + 1)]
 
@@ -1150,18 +1156,19 @@ def re_target_trajectory(initial: float, targets: dict[int, float], num_years: i
     before the first year's builds (year 0, as RE-3's floor and growth cap
     count it), through each share of *targets* (``re_target_positions``) in
     its year, each yearly step clamped to ``[min_inc, max_inc]``, never
-    above 1 (100 %). After the last target only the floor of a minimum
-    increment is left (RE-3a), or nothing."""
+    above the highest target. After the last target only the floor of a
+    minimum increment is left (RE-3a), or nothing."""
     path: list[float] = []
+    highest = max(targets.values(), default=0.0)
     prev = initial          # the target of the year before
     start, share = 0, initial   # where the present line starts
     for y in range(1, num_years + 1):
         ahead = min((k for k in targets if k >= y), default=None)
         if ahead is None:
-            path.append(_re_floor(initial, min_inc, y))
+            path.append(_re_floor(initial, min_inc, y, highest))
             continue
         tau = share + (y - start) / (ahead - start) * (targets[ahead] - share)
-        prev = min(prev + min(max(tau - prev, min_inc), max(max_inc, min_inc)), 1.0)
+        prev = min(prev + min(max(tau - prev, min_inc), max(max_inc, min_inc)), highest)
         path.append(prev)
         if y == ahead:
             start, share = y, targets[y]
@@ -1250,19 +1257,6 @@ def log_line_losses(what: str, fit: Optional[dict]) -> None:
     level = logging.INFO if fit["excess"] > _LINE_LOSS_EXCESS_INFO else logging.DEBUG
     logger.log(level, f"{what} line losses: {fit['excess']:+.2%} against those of the "
                       f"flows ({fit['solves']} solves of {fit['windows']} models)")
-
-
-def myopic_re_anchor(initial: float, min_inc: float, y_idx: int) -> float:
-    """Year-0 anchor of the RE minimum-increment floor (RE-3) in myopic
-    year *y_idx* (0-based): where the perfect-foresight chain stands the
-    year before, the initial share plus *y_idx* minimum steps, at most 1
-    (the Julia ``re_increment_floor``). The share reached in earlier years
-    does not move it, so each one-year master gets the floor perfect
-    foresight places on that year. (The maximum increment is measured from
-    the renewable share of demand the previous year achieved:
-    ``re_share_anchor``.)"""
-    start = min(max(float(initial), 0.0), 1.0)
-    return min(start + y_idx * max(float(min_inc), 0.0), 1.0)
 
 
 # Economic lifetime of a build without a positive one (the Julia
@@ -5575,16 +5569,12 @@ class Orchestrator:
                 # 1. This year's RE target on the horizon trajectory
                 year_targets = {(s + 1, 1): path[y_idx] for s, path in enumerate(re_paths)}
                 year_target_re = re_paths[0][y_idx]
-                # The minimum-increment floor (RE-3) perfect foresight places
-                # on this year: anchored where its chain stands the year
-                # before (initial share + y_idx minimum steps, at most 100 %)
-                year_anchor = myopic_re_anchor(overall_initial_re, min_inc, y_idx)
                 # The maximum increment caps the growth over the renewable
                 # share of demand the previous year achieved (year 0: the
                 # initial share), in [0, 1]
                 share_anchor = [min(max(a, 0.0), 1.0) for a in cap_anchor.values()]
                 logger.debug(f"  RE target: {year_target_re:.2%} (achieved last year: "
-                             f"{current_re:.2%}, floor anchor: {year_anchor:.2%})")
+                             f"{current_re:.2%})")
 
                 # 2. The master system as this year sees it: units aged,
                 # earlier years' builds as existing units, limits reduced
@@ -5650,16 +5640,7 @@ class Orchestrator:
                                 }
                                 stochastic_scenario_dicts.append(sc_dict)
 
-                # 6. Build per-system node ranges with current RE for this year
-                year_sys_ranges: list[tuple] = []
-                if system_node_ranges:
-                    for name, first_bus, n_bus, init, s_target, s_min, s_max in \
-                            system_node_ranges:
-                        year_sys_ranges.append(
-                            (name, first_bus, n_bus, myopic_re_anchor(init, s_min, y_idx),
-                             s_target, s_min, s_max))
-
-                # 7. Create single-year MasterProblem
+                # 6. Create single-year MasterProblem
                 master = MasterProblemAdapter(
                     config=self.config,
                     years=[year],
@@ -5674,10 +5655,10 @@ class Orchestrator:
                     budget_left_before=(None if budget is None else [
                         budget_left(budget, budget_spent.get(y, 0.0)) for y in range(y_idx)]),
                     target_re_penetration=year_target_re,
-                    initial_re_penetration=year_anchor,
+                    initial_re_penetration=overall_initial_re,
                     min_re_increment=min_inc,
                     max_re_increment=max_inc,
-                    system_node_ranges=year_sys_ranges,
+                    system_node_ranges=system_node_ranges,
                     re_target_override=year_targets,
                     re_share_anchor=share_anchor,
                     # Room left on each corridor after earlier years' lines

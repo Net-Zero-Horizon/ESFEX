@@ -81,18 +81,17 @@ end
 RE target (RE-1) of each system and year, `(system, year) => share`: the
 system's own target (`master_systems`) in the last year, never above what its
 maximum increment reaches from its initial share, and in every year at least
-the floor of its minimum increment (`declared_re_target`). A year that asks
-nothing is 0, and has no `re_target` row. Entries of
-`input.re_target_override` replace the computed targets: the targets declared
-for other years, or a myopic year's place on the path between them.
+the floor of its minimum increment, up to that target (`declared_re_target`).
+A year that asks nothing is 0, and has no `re_target` row. Entries of
+`input.re_target_override` replace the computed shares, floor included: the
+targets declared for other years, or a myopic year's place on the path
+between them.
 """
 function calculate_target_ratios(input::MasterProblemInput)::Dict{Tuple{Int,Int}, Float64}
     num_years = length(input.years)
     targets = Dict{Tuple{Int,Int}, Float64}()
     for (s_idx, sys) in enumerate(master_systems(input)), y_idx in 1:num_years
-        targets[(s_idx, y_idx)] = declared_re_target(
-            y_idx, y_idx == num_years ? sys.target_re : 0.0,
-            sys.initial_re, sys.min_re_increment, sys.max_re_increment)
+        targets[(s_idx, y_idx)] = declared_re_target(y_idx, num_years, sys)
     end
 
     merge!(targets, input.re_target_override)
@@ -100,17 +99,18 @@ function calculate_target_ratios(input::MasterProblemInput)::Dict{Tuple{Int,Int}
 end
 
 """
-    declared_re_target(y_idx, target, initial_re, min_inc, max_inc) -> Float64
+    declared_re_target(y_idx, num_years, sys) -> Float64
 
-RE share asked of year `y_idx`, with `target` the share declared for it (0:
-none): the target, at most what `max_inc` a year from `initial_re` reaches
-(year 0, the share before the first year's builds) and 100 %, and at least the
-floor of a minimum increment (`re_increment_floor`).
+RE share asked of system `sys` in year `y_idx` of `num_years`: in the last
+year its target, at most what its maximum increment reaches from its initial
+share (year 0, the share before the first year's builds) and 100 %; in every
+year at least the floor of its minimum increment, which stops at that target
+(`re_increment_floor`).
 """
-function declared_re_target(y_idx::Int, target::Float64, initial_re::Float64,
-                            min_inc::Float64, max_inc::Float64)::Float64
-    asked = min(target, initial_re + y_idx * max_inc, 1.0)
-    return min_inc > 0 ? max(asked, re_increment_floor(initial_re, min_inc, y_idx)) : asked
+function declared_re_target(y_idx::Int, num_years::Int, sys::SystemNodeRange)::Float64
+    floor = re_increment_floor(sys.initial_re, sys.min_re_increment, y_idx, sys.target_re)
+    y_idx == num_years || return floor
+    return max(floor, min(sys.target_re, sys.initial_re + y_idx * sys.max_re_increment, 1.0))
 end
 
 # =============================================================================
@@ -2904,29 +2904,18 @@ function re_share_anchor(input::MasterProblemInput, s::Int)
 end
 
 """
-    re_increment_floor(initial_re, min_inc, y_idx) -> Float64
+    re_increment_floor(initial_re, min_inc, y_idx, highest = 0.0) -> Float64
 
 Least RE share the minimum increment asks of year `y_idx` (RE-3):
-`initial_re + y_idx × min_inc`, at most 1 (the share cannot pass 100 %),
-with `initial_re` clamped to [0, 1]. Year 0 is the anchor itself.
+`initial_re + y_idx × min_inc`, with `initial_re` clamped to [0, 1], up to
+the `highest` target of the system: an increment leads to a target, it does
+not ask for more. Without a target (0) it stops at 100 %; without a minimum
+increment it is 0.
 """
-re_increment_floor(initial_re::Real, min_inc::Real, y_idx::Int) =
-    min(clamp(Float64(initial_re), 0.0, 1.0) + y_idx * max(Float64(min_inc), 0.0), 1.0)
-
-"""
-    re_required_share(input, targets, s, y_idx) -> Float64
-
-Least RE share system `s` must reach in year `y_idx` before its shortfall is
-priced (`add_re_target_constraints!`): its RE-1 target `targets[(s, y_idx)]`
-and, with a minimum increment, the floor `re_increment_floor` from the
-system's initial share (RE-3), whichever is higher.
-"""
-function re_required_share(input::MasterProblemInput,
-                           targets::Dict{Tuple{Int,Int}, Float64}, s::Int, y_idx::Int)
-    required = targets[(s, y_idx)]
-    sys = master_systems(input)[s]
-    sys.min_re_increment > 0 || return required
-    return max(required, re_increment_floor(sys.initial_re, sys.min_re_increment, y_idx))
+function re_increment_floor(initial_re::Real, min_inc::Real, y_idx::Int, highest::Real = 0.0)
+    min_inc > 0 || return 0.0
+    return min(clamp(Float64(initial_re), 0.0, 1.0) + y_idx * Float64(min_inc),
+               highest > 0 ? Float64(highest) : 1.0)
 end
 
 """
@@ -2989,7 +2978,7 @@ cap's estimate (the previous year's share plus `max_re_increment`, at most
 of each period's available energy, so that the existing units can be held
 at the cap. The previous year's share is `re_share_anchor` in year 1 (a
 myopic year: the share last year achieved); later, the higher of the
-year's required share (`re_required_share`) and `prev_floor[s]`, the least
+year's target (`targets`) and `prev_floor[s]`, the least
 share its existing renewables left it, `min(A / ((1 + ratio) × D), k)`,
 returned as `floor` for the next year. θ is 0 without a growth cap
 (`max_re_increment` ≥ 1) or curtailment limit (`max_curtailment_ratio` ≥ 1).
@@ -3013,7 +3002,7 @@ function re_cap_exemption(input::MasterProblemInput,
         max_inc = systems[s].max_re_increment
         active = max_inc < 1.0 && ratio < 1.0
         prev = prev_floor === nothing || y_idx == 1 ? re_share_anchor(input, s) :
-            max(re_required_share(input, targets, s, y_idx - 1), prev_floor[s])
+            max(targets[(s, y_idx - 1)], prev_floor[s])
         k = min(prev + max(max_inc, 0.0), 1.0)
         demand[s] > 0 || continue
         floor[s] = min(avail[s] / ((1.0 + max(ratio, 0.0)) * demand[s]), k)
@@ -3140,10 +3129,10 @@ representative days (or TSAM periods), each scaled to the year as its cost
 is (MWh/year), and `slack_re_target[(scenario_idx, σ, y_idx)]` the renewable
 energy missing (MWh/year):
 
-    re_energy[σ] + slack ≥ re_required_share(σ, y) × re_generation[σ]   (re_target)
+    re_energy[σ] + slack ≥ targets[(σ, y)] × re_generation[σ]   (re_target)
 
-the RE-1 target or the RE-3 minimum-increment floor, whichever is higher,
-on the RE share (renewable over total generation: at 100 % no fossil unit
+the RE-1 target or the RE-3 minimum-increment floor, whichever is higher
+(`calculate_target_ratios`), on the RE share (renewable over total generation: at 100 % no fossil unit
 runs); no row and no slack where that share is 0 (no target and no minimum
 increment). And the growth cap on the renewable share of demand
 (`add_re_growth_cap!`), measured from the same scenario's year before
@@ -3193,7 +3182,7 @@ end
                        scenario_idx=0) -> AffExpr
 
 The RE target row of system `s` in year `y_idx` (`add_re_target_constraints!`):
-`energy + slack ≥ re_required_share × generation`, with the slack kept in
+`energy + slack ≥ targets[(s, y_idx)] × generation`, with the slack kept in
 `vars.slack_re_target`. A share of 0 asks nothing (no target, no minimum
 increment): no row and no slack, as a policy that is switched off. Returns
 the slack's cost (`re_shortfall_penalty` per MWh). The row holds every
@@ -3204,7 +3193,7 @@ function add_re_target_row!(model::Model, vars::MasterProblemVariables,
                             targets::Dict{Tuple{Int,Int}, Float64},
                             energy::AffExpr, generation::AffExpr; scenario_idx::Int = 0)
     cost = AffExpr(0.0)
-    required = re_required_share(input, targets, s, y_idx)
+    required = targets[(s, y_idx)]
     required > 0 || return cost
     tag = scenario_idx > 0 ? "_sc$(scenario_idx)" : ""
     slack = @variable(model, lower_bound = 0, base_name = "slack_re$(tag)_s$(s)_y$(y_idx)")
