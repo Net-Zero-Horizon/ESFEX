@@ -405,6 +405,18 @@ Per-release notes are also published on the
   showed under their raw name, without a description and in "$/unit". They
   now have their family, their code and their unit. See
   [Families in the binding report](constraint-catalog.md#families-in-the-binding-report).
+- **The initial renewable share counts what a node sends to the others, and
+  a reservoir's water.** The share the run starts from took each node's
+  renewables only up to that node's own demand, so the surplus the network
+  takes elsewhere was lost. A unit with a reservoir counted at full power
+  all year, whatever its inflow. The growth cap of the first year
+  (`max_annual_increment`) and the highest target a year may be asked for
+  are measured from this share: with a small increment, the first year
+  curtailed renewables the system already had. The share now takes, each
+  hour, the renewables of the whole system up to its demand, and a
+  reservoir has the energy of its water. In a 136-node case it goes from
+  4.2 % to 4.7 %, and the solved plan has 5.0 % in its first year. The cap
+  on the target of each dispatched year counts the same way.
 - **Reservoirs in cascade work in runs of more than one node.** Such a run
   puts the name of the system before the name of each unit, and
   `cascade_downstream` kept the name as written, so no unit matched it and
