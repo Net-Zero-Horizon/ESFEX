@@ -882,10 +882,10 @@ def _generator_gap_fill(gens, gap_km, same_fuel=True, cross_fuel_km=0.5):
 
     With ``same_fuel``, an OSM fossil plant (gas, oil, coal) also covers
     another source's fossil plant of another of these fuels within
-    ``cross_fuel_km``: GEM lists the units of Puerto Rico's Costa Sur as
+    ``cross_fuel_km``: GEM lists the units of one such plant as
     natural gas (85 + 85 + 410 + 410 MW) 100 m from OSM's 990 MW fuel-oil
-    plant. Distinct plants of different fuels stand farther apart (the
-    Sultana del Este barge, 529 m from San Pedro Vapor)."""
+    plant. Distinct plants of different fuels stand farther apart (a
+    gas barge 529 m from a steam plant on oil)."""
     osm = [g for g in gens if g.source == "osm"]
     if not osm:
         return list(gens)
@@ -1498,14 +1498,14 @@ class OSMGridFetcher(QThread):
     # ── Tiling + query helpers ───────────────────────────────────
 
     # Max degrees of latitude/longitude per Overpass tile. A single query
-    # over a very large or dense region (e.g. all of Japan) blows past the
+    # over a very large or dense region (e.g. a whole country) blows past the
     # server-side [timeout:180]; Overpass then returns HTTP 200 with an empty
     # body and a "runtime error ... timed out" remark, which previously parsed
     # as a silent empty success. Splitting the bbox into tiles keeps each
     # query well under that limit.
     #
     # 1.0deg (~110km) is the starting grid: verified to return the full line
-    # set on dense regions (e.g. Kyushu, 1218 power lines) where the old 5deg
+    # set on dense regions (e.g. 1218 power lines) where the old 5deg
     # tile timed out and returned ~2% of the data. Any tile that STILL times
     # out (dense metros like Kanto) is subdivided into quadrants down to
     # _MIN_TILE_DEG, so density is handled adaptively rather than by dropping
@@ -2409,7 +2409,7 @@ class OSMGridFetcher(QThread):
                 if f.voltage_kv > 0 and f.voltage_kv < self.min_voltage_kv:
                     continue
                 # A substation without a voltage tag is kept even when OSM
-                # calls it "distribution": that tag is no voltage (Jamaica: 11
+                # calls it "distribution": that tag is no voltage (one network: 11
                 # JPS 69 and 138 kV substations carry it). The build gives it
                 # the voltage of its lines and drops it below the floor. A
                 # "minor_distribution" one is a pole-mounted transformer.

@@ -4,8 +4,7 @@
 generators, batteries, transformers or lines and takes no demand, and a
 ``mixed`` bus as one with generation and demand. The role repair run on
 every save called each bus with a generator or battery ``mixed``, so a
-138 kV plant bus set to ``connection`` by a script came back ``mixed``
-(finding 28 of the Caribbean case: Old Harbour and Parnassus, Jamaica), and
+138 kV plant bus set to ``connection`` by a script came back ``mixed``, and
 the demand distribution offers ``mixed`` buses the node's demand. A supply
 bus is now ``mixed`` only when it takes demand.
 """
@@ -65,10 +64,10 @@ def _state(plant_role="connection", plant_fraction=0.0, with_load_bus=True):
             name="T", from_bus="plant", to_bus="sub", from_voltage_kv=138.0,
             to_voltage_kv=69.0, rated_power_mva=200.0)]
     gen = GuiGeneratorInstance(
-        instance_id="oh_n0", unit_key="oh", name="Old Harbour", gen_type="Non-renewable",
+        instance_id="plant_n0", unit_key="plant", name="Plant", gen_type="Non-renewable",
         fuel="Fuel_oil", node=0, rated_power=200.0, bus="plant",
         latitude=18.0, longitude=-77.0)
-    return GuiSystemState(name=NAME, buses=buses, generators={"oh_n0": gen},
+    return GuiSystemState(name=NAME, buses=buses, generators={"plant_n0": gen},
                           transformers=transformers)
 
 

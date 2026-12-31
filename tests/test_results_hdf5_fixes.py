@@ -84,7 +84,7 @@ def _init_h5(orch, tmp_path, num_nodes):
 class TestHdf5Writer:
     def test_unit_names_demand_and_bus_pairs(self, tmp_path):
         orch = _create_orchestrator(tmp_path=tmp_path)
-        orch._gen_names = ["Cuba/Gas", "Cuba/Gas", "Solar"]
+        orch._gen_names = ["Mainland/Gas", "Mainland/Gas", "Solar"]
         orch._gen_fuels = ["Gas", "Gas", "Sun"]
         orch._bat_names = ["BESS", "BESS"]
         # 4 buses on 2 nodes: bus pairs must be summed onto node pairs
@@ -101,7 +101,7 @@ class TestHdf5Writer:
             demand=demand,
             power_flow={(1, 2): np.full(H, 5.0), (0, 1): np.full(H, 9.0)},
             technology_selling_prices={
-                "Cuba - Gas": {"prices_weights": np.ones((1, 3)), "total_generation": 1.0,
+                "Mainland - Gas": {"prices_weights": np.ones((1, 3)), "total_generation": 1.0,
                                "total_revenue": 1.0, "average_selling_price": 1.0,
                                "technology_type": "Non-renewable"},
             },
@@ -109,12 +109,12 @@ class TestHdf5Writer:
         orch._append_year_to_hdf5(path, result)
         with h5py.File(path, "r") as f:
             sc = f["detailed_results/year_2025_threshold_0"]
-            assert sorted(sc["generation"]) == ["Cuba - Gas", "Cuba - Gas (1)", "Solar"]
+            assert sorted(sc["generation"]) == ["Mainland - Gas", "Mainland - Gas (1)", "Solar"]
             # Batteries used to crash on a homonym (no dedup)
             assert sorted(sc["battery_soc"]) == ["BESS", "BESS (1)"]
             assert sorted(sc["battery_charge"]) == ["BESS", "BESS (1)"]
             # '/' used to create nested groups
-            assert list(sc["technology_selling_prices"]) == ["Cuba - Gas"]
+            assert list(sc["technology_selling_prices"]) == ["Mainland - Gas"]
             # demand: always [node, step], here with steps > nodes as well
             d = sc["demand"]
             assert d.shape == (2, H) and d.attrs["dimensions"] == "nodes x hours"
@@ -150,8 +150,8 @@ class TestHdf5Writer:
         assert unique_unit_names(["A", "A", "A", "B"]) == ["A", "A (1)", "A (2)", "B"]
         # A rebuilt name list is already unique: the writer keeps it as is.
         orch = _create_orchestrator(tmp_path=tmp_path)
-        names = unique_unit_names(["Cuba/Gas", "Cuba/Gas"])
-        assert orch._h5_unit_names(names) == ["Cuba - Gas", "Cuba - Gas (1)"]
+        names = unique_unit_names(["Mainland/Gas", "Mainland/Gas"])
+        assert orch._h5_unit_names(names) == ["Mainland - Gas", "Mainland - Gas (1)"]
 
     def test_demand_node_major_when_nodes_exceed_steps(self, tmp_path):
         orch = _create_orchestrator(tmp_path=tmp_path)
@@ -195,9 +195,9 @@ class TestSellingPriceNames:
     def test_homonyms_kept_apart_and_slash_free(self, tmp_path):
         orch = _create_orchestrator(tmp_path=tmp_path)
         orch._num_nodes = 1
-        orch._gen_names = ["Cuba/Gas", "Cuba/Gas"]
+        orch._gen_names = ["Mainland/Gas", "Mainland/Gas"]
         gens = {f"g{i}": SimpleNamespace(
-            name="Cuba/Gas", type="Non-renewable", rated_power=[10.0], fuel_cost=[1.0],
+            name="Mainland/Gas", type="Non-renewable", rated_power=[10.0], fuel_cost=[1.0],
             fixed_cost=[0.0], maintenance_cost=[0.0], start_up_cost=[0.0], ramp_up=[1.0],
         ) for i in range(2)}
         orch.primary_system = SimpleNamespace(generators=gens, batteries={})
@@ -208,8 +208,8 @@ class TestSellingPriceNames:
         orch._compute_derived_metrics(res)
         tsp = res.technology_selling_prices
         assert tsp is not None
-        assert sorted(tsp) == ["Cuba - Gas", "Cuba - Gas (1)"]
-        assert tsp["Cuba - Gas (1)"]["total_generation"] == 6.0
+        assert sorted(tsp) == ["Mainland - Gas", "Mainland - Gas (1)"]
+        assert tsp["Mainland - Gas (1)"]["total_generation"] == 6.0
 
 
 class TestOperatingCostFixedOM:

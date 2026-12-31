@@ -740,8 +740,8 @@ Reservoir hydro is dispatchable: it holds reserve and counts in generation
 N-1, as a unit that is always online. It has no on/off decision, as in
 GenX and PyPSA-Eur, which commit thermal units only: a hydro unit starts
 and stops in minutes and its water has no marginal cost, so its status
-was a tie the branch and bound could not close (a 48-hour dispatch of the
-Dominican Republic went from 37 s to 590 s with nine such units). The
+was a tie the branch and bound could not close (one 48-hour dispatch
+went from 37 s to 590 s with nine such units). The
 flow it must release at least is the reservoir's `reservoir_min_release`,
 met by generating or spilling (GenX's minimum flow), not `min_power`.
 Mirrored in Python by `esfex.config.schema.is_committed_unit`.

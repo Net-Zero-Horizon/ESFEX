@@ -120,7 +120,7 @@ Export the root attributes, the `summary_results` datasets and the attributes of
 ```python
 from esfex.io.exporter import ResultsExporter
 
-exporter = ResultsExporter("results/isla_juventud_15012026_1030.h5")
+exporter = ResultsExporter("results/island_15012026_1030.h5")
 
 # Export to CSV directory
 exporter.to_csv("results/csv/")
@@ -294,7 +294,7 @@ Only datasets directly in the scenario group, or one group level below it, are r
 ```python
 from esfex.io.exporter import read_results
 
-results = read_results("results/isla_juventud_15012026_1030.h5")
+results = read_results("results/island_15012026_1030.h5")
 gen_data = results["scenarios"]["year_2030_threshold_0"]["hourly_data"]["generation"]
 solar_output = gen_data["Solar PV"]  # np.ndarray shape (nodes, hours)
 print(f"Peak solar: {solar_output.max():.1f} MW")

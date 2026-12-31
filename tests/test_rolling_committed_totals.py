@@ -149,14 +149,14 @@ def test_fuel_for_power_reaches_the_results_file(tmp_path):
     result = YearResults(
         year=2025, objective=1.0, solve_time=0.0, feasible=True,
         primary_energy={"total_fuel_supply": {"Gas": np.ones(1)}, "total_fuel_cost": 1.0,
-                        "fuel_for_power": {"Cuba/Gas": burnt}},
-        fuel_for_power={"Cuba/Gas": burnt},
+                        "fuel_for_power": {"Mainland/Gas": burnt}},
+        fuel_for_power={"Mainland/Gas": burnt},
     )
     orch._append_year_to_hdf5(path, result)
     with h5py.File(path, "r") as h5:
         ffp = h5["detailed_results/year_2025_threshold_0/primary_energy/fuel_for_power"]
         assert ffp.attrs["units"] == "fuel units per step"
-        np.testing.assert_array_equal(ffp["Cuba - Gas"][()], burnt)
+        np.testing.assert_array_equal(ffp["Mainland - Gas"][()], burnt)
 
 
 def test_fuel_dataset_names_use_the_shared_hdf5_names(tmp_path):
@@ -170,13 +170,13 @@ def test_fuel_dataset_names_use_the_shared_hdf5_names(tmp_path):
     from test_runner import _create_orchestrator
 
     orch = _create_orchestrator(tmp_path=tmp_path)
-    orch._gen_names, orch._gen_fuels, orch._bat_names = ["Cuba/Gas", "Cuba_Gas"], ["Gas"] * 2, []
+    orch._gen_names, orch._gen_fuels, orch._bat_names = ["Mainland/Gas", "Mainland_Gas"], ["Gas"] * 2, []
     orch._bus_to_node = None
     orch._master_fuel_by_year = {2025: {"storage": {"LNG/Gas": {0: 3.0}},
-                                        "electrolyzer": {"Cuba/elz": [1.0, 0.0]}}}
+                                        "electrolyzer": {"Mainland/elz": [1.0, 0.0]}}}
     path = _init_h5(orch, tmp_path, num_nodes=2)
     burnt = np.arange(6.0).reshape(2, 3)
-    ffp = {"Cuba/Gas": burnt, "Cuba_Gas": 2 * burnt}
+    ffp = {"Mainland/Gas": burnt, "Mainland_Gas": 2 * burnt}
     orch._append_year_to_hdf5(path, YearResults(
         year=2025, objective=1.0, solve_time=0.0, feasible=True,
         primary_energy={"total_fuel_cost": 1.0, "fuel_for_power": ffp},
@@ -184,7 +184,7 @@ def test_fuel_dataset_names_use_the_shared_hdf5_names(tmp_path):
     with h5py.File(path, "r") as h5:
         sc = h5["detailed_results/year_2025_threshold_0"]
         grp = sc["primary_energy/fuel_for_power"]
-        np.testing.assert_array_equal(grp["Cuba - Gas"][()], burnt)
-        np.testing.assert_array_equal(grp["Cuba_Gas"][()], 2 * burnt)
+        np.testing.assert_array_equal(grp["Mainland - Gas"][()], burnt)
+        np.testing.assert_array_equal(grp["Mainland_Gas"][()], 2 * burnt)
         assert list(sc["master_fuel_capacity/storage"]) == ["LNG - Gas"]
-        assert list(sc["master_fuel_capacity/electrolyzer"]) == ["Cuba - elz"]
+        assert list(sc["master_fuel_capacity/electrolyzer"]) == ["Mainland - elz"]

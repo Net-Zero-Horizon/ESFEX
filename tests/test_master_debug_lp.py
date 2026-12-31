@@ -1,7 +1,7 @@
 """The perfect-foresight master LP is written only when asked for.
 
 Every perfect-foresight build wrote ``<output>/logs/master_problem_debug.lp``
-before solving (Cuba: 1.9 GB and ~13 minutes). It is now written only with
+before solving (1.9 GB and ~13 minutes). It is now written only with
 ``ESFEX_MASTER_DEBUG_LP=1``, and with quadratic line losses it holds the last
 LP of the solve, not the lossless one the solve starts from.
 """

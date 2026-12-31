@@ -100,7 +100,7 @@ This is the decomposition of Jabr [**[114]**](../reference/bibliography.md#ref11
 - DC lines and converters exchange power, not voltage products, so they join no buses here. Each AC island has its own cliques, and a bus without branches has none.
 - A branch in scheduled outage carries nothing, and its entry of \(W\) stays, used by no equation.
 
-The size and the time grow with the number and the size of the cliques. With Clarabel on two threads, a 48 h window of a Cuba case (136 buses, 266 branches, cliques of up to 8 buses) has 116,000 variables and solves in 320 to 415 s with 2.5 GB, where SOC takes 65 to 96 s; its optimum is 0.04 to 0.2 % above SOC's. A single hour of a synthetic network of 1,000 buses and 1,349 branches takes 2 s, and 24 h of one of 600 buses 66 s. Use Clarabel for networks of this size: SCS reaches the same optimum on a 30-bus network, but on one hour of a network of the size of Cuba's it stopped at its iteration limit after 480 s.
+The size and the time grow with the number and the size of the cliques. With Clarabel on two threads, a 48 h window of a network of 136 buses (266 branches, cliques of up to 8 buses) has 116,000 variables and solves in 320 to 415 s with 2.5 GB, where SOC takes 65 to 96 s; its optimum is 0.04 to 0.2 % above SOC's. A single hour of a synthetic network of 1,000 buses and 1,349 branches takes 2 s, and 24 h of one of 600 buses 66 s. Use Clarabel for networks of this size: SCS reaches the same optimum on a 30-bus network, but on one hour of the network of 136 buses it stopped at its iteration limit after 480 s.
 
 Like SOC, the SDP relaxation has no angle-difference limit.
 
@@ -374,7 +374,7 @@ where \(S^{max}_l\) is the branch thermal capacity in MVA. Unlike the DC formula
 
 Constraint names `sline_from_{l}_{t}` and `sline_to_{l}_{t}`. A line or transformer below 0.1 MVA is not part of the network, as in the DC formulation ([DC-2](dc-power-flow.md#dc-2-kirchhoffs-voltage-law), negligible lines): it carries nothing and ties no voltages. So a line without `capacity_mw`, or a development zone's interconnection that the master has not built, transfers no power in any formulation. \(S^{max}_l\) is multiplied by the scheduled-outage factor of the line or transformer. While that factor is 0 the branch is open: it carries no flow, its charging leaves the reactive balance, and the constraints that tie the voltages of its two ends (SOC-1, QC, AC-5) are not written. Lines the master built are part of \(S^{max}_l\) in the following years' dispatch. N-1 transmission constraints act on DC flow variables and are therefore skipped in ACOPF.
 
-**Limits on demand in the relaxations.** The model of SOC, QC and SDP is built without the cones. `optimize_thermal_limits!()` solves it, computes the flow at both ends of every branch, adds the two cones of each branch and step that passes its limit (by more than \(10^{-6}\) p.u. plus \(10^{-6}\) of the limit), and solves again until none does. This is the method of PowerModels' `solve_opf_branch_power_cuts!`. The result is the optimum of the model with every limit, because the limits left out hold at the solution. Few limits bind in a real network, and thousands of slack cones made Gurobi's barrier end in `NUMERICAL_ERROR` in some of the windows of a Cuba case. Only the limits in use appear in the model by name, and the solver log shows one solve per round.
+**Limits on demand in the relaxations.** The model of SOC, QC and SDP is built without the cones. `optimize_thermal_limits!()` solves it, computes the flow at both ends of every branch, adds the two cones of each branch and step that passes its limit (by more than \(10^{-6}\) p.u. plus \(10^{-6}\) of the limit), and solves again until none does. This is the method of PowerModels' `solve_opf_branch_power_cuts!`. The result is the optimum of the model with every limit, because the limits left out hold at the solution. Few limits bind in a real network, and thousands of slack cones made Gurobi's barrier end in `NUMERICAL_ERROR` in some of the windows of one case. Only the limits in use appear in the model by name, and the solver log shows one solve per round.
 
 Implemented in `add_acopf_line_limits!()` and `optimize_thermal_limits!()`.
 
@@ -439,7 +439,7 @@ The solver is set in the top-level `solver` section (see [Configuration](#config
 t^* t - \mathbf{x}^{*\top} \mathbf{x} \geq 0 \quad \text{for} \quad \|\mathbf{x}\| \leq t
 \]
 
-Every point of the cone meets it, since the cone is its own dual, so the LP is a relaxation of the problem; and with the plane in the place of the cone the solution is still optimal, so the LP's duals are duals of the conic problem. In the 48 h windows of a Cuba case the prices differ from the duals Clarabel gives by less than 0.01 $/MWh, and the LP adds 10 to 20 s to a window. A window whose LP does not solve has no prices (NaN), and a warning says so. The mid-term reservoir schedule skips the LP, because nothing reads its prices.
+Every point of the cone meets it, since the cone is its own dual, so the LP is a relaxation of the problem; and with the plane in the place of the cone the solution is still optimal, so the LP's duals are duals of the conic problem. In the 48 h windows of one case the prices differ from the duals Clarabel gives by less than 0.01 $/MWh, and the LP adds 10 to 20 s to a window. A window whose LP does not solve has no prices (NaN), and a warning says so. The mid-term reservoir schedule skips the LP, because nothing reads its prices.
 
 ## Numerical Considerations
 
@@ -482,7 +482,7 @@ The conic solvers do not use them. Ipopt does, for every variable, and takes 0 w
 
 The start changes the path, not the model: the constraints and the objective are the same. Both formulations are nonconvex, so Ipopt reports a local optimum (`LOCALLY_SOLVED`) from any start. If the DC dispatch does not solve, a warning says so and Ipopt starts from the flat voltages.
 
-On a 48 h window of a Cuba case, Ipopt went from 1,219 iterations (1,794 s) to 56 (98 s) in Polar, with the same objective. The tanks open the window with up to 60,000 units in stock, and from 0 almost all the iterations went into closing that error.
+On a 48 h window of one case, Ipopt went from 1,219 iterations (1,794 s) to 56 (98 s) in Polar, with the same objective. The tanks open the window with up to 60,000 units in stock, and from 0 almost all the iterations went into closing that error.
 
 ### Tap Ratio Normalization
 

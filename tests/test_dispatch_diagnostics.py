@@ -1,4 +1,4 @@
-"""Dispatch reporting found on the Cuba case (economic_dispatch, one year).
+"""Dispatch reporting found on one case (economic_dispatch, one year).
 
 - Demand at a node with no load bus sits in no power balance: it was
   dropped silently (the HDF5 showed its demand with ``loss_load`` 0). It is

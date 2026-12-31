@@ -461,11 +461,11 @@ def region_cells_025(
     # Clip cells to the study domain (single ring or multi-ring/archipelago).
     # Without this the cell grid spans the whole bounding box — for an island
     # nation the box reaches neighbouring countries, whose populated cells then
-    # get assigned to the nearest border node and inflate its demand (Japan's
-    # western nodes absorbed ~45 M of South Korea + ~24 M of China).
+    # get assigned to the nearest border node and inflate its demand (in one
+    # case the nodes near the border absorbed ~69 M people of two neighbours).
     # A cell is kept when it overlaps the domain, with the fraction of it
     # inside: testing only its centre dropped coastal cells centred at sea
-    # (Cuba lost 7 % of its population).
+    # (one country lost 7 % of its population).
     inside = np.ones(len(lats), dtype=np.float64)
     poly = _make_poly(polygon_latlon) if _as_rings(polygon_latlon) else None
     if poly is not None:

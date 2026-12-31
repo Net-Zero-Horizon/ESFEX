@@ -2,7 +2,7 @@
 
 Unit commitment created ``gen_status`` / ``gen_startup`` for every generator
 but only bound the committed ones, so a PV or wind unit had free, costless
-start-ups (Cuba UC 720 h: 25,200 for the PV fleet) and the exemption, keyed
+start-ups (a UC of 720 h: 25,200 for the PV fleet) and the exemption, keyed
 on ``type == "Renewable"``, also freed a biomass unit (status 0 while it
 generated). The rule is now ``is_variable_renewable``: type Renewable with
 sun / wind / ocean / no fuel, or water without a reservoir. The model side

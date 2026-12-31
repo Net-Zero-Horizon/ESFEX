@@ -508,7 +508,7 @@ conn = sqlite3.connect("plant_database.db")
 cursor = conn.execute("""
     SELECT name, fuel_cost, efficiency, lifetime
     FROM generators
-    WHERE country = 'Cuba'
+    WHERE country = 'Portugal'
 """)
 
 by_name = {g.name.lower(): gid for gid, g in model.state.generators.items()}

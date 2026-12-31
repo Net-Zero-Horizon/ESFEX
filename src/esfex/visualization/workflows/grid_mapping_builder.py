@@ -554,7 +554,7 @@ def build_grid_from_features(
     # level to be built at. These are the OSM ways without a voltage tag,
     # mostly distribution. Given a voltage by inference, lines without one
     # became a medium-voltage mesh in parallel with the transmission grid
-    # (Cuba: 9,950 circuit-km at 33 kV).
+    # (9,950 circuit-km at 33 kV in one case).
     unstated = [f for f in lines if not (f.voltage_kv and f.voltage_kv > 0)]
     if unstated:
         lines = [f for f in lines if f.voltage_kv and f.voltage_kv > 0]
@@ -1552,15 +1552,15 @@ def _repair_frequency_consistency(state) -> tuple[int, list[str]]:
 
     A synchronous area runs at one frequency; the 50 Hz and 60 Hz sides of a
     country meet only through converters. OSM states ``frequency`` on a part
-    of the elements (about a third of Japan's buses). A bus whose frequency
+    of the elements (about a third of the buses in one country). A bus whose frequency
     the data does not state takes that of the nearest bus, in branches,
     whose frequency it does, through AC lines and transformers. An area
     where the data states none takes the frequency of the 50/60 Hz map at
     most of its buses (a bus on its own, that at its place).
 
     A frequency the data states is never overwritten. Setting each area to
-    its majority frequency turned Japan's west to 50 Hz, overwriting 1,914
-    buses tagged 60 Hz, because a few branches join the two sides. A line or
+    its majority frequency overwrote 1,914 buses tagged 60 Hz with 50 Hz
+    in one build, because a few branches join the two sides. A line or
     transformer between buses of two frequencies (an OSM tag error, or a
     converter the data does not show) is kept as the data gives it and
     named in the report.
@@ -1992,9 +1992,9 @@ def _split_buses_by_line_voltage(state, inc, inferred, note) -> int:
     """Give each voltage of the lines on an untagged bus a bus of its own.
 
     A line endpoint snaps to a bus of its own voltage or to one OSM left
-    untagged, so an untagged substation (Boca de Jaruco) collects its 220 kV
+    untagged, so an untagged substation collects its 220 kV
     and its 110 kV lines on one bus, and a chain of untagged buses between a
-    220 and a 110 kV line (TE Nuevitas) ends with a bus whose lines run at
+    220 and a 110 kV line ends with a bus whose lines run at
     two voltages. The bus took the highest one, which left the other lines
     joining two voltages with no transformer. Each other voltage now gets a
     bus at the same place, in the same node, and its lines move onto it;
@@ -2386,8 +2386,8 @@ def _create_line(
 
 # Two buses of different voltage this close are one substation: the
 # transformer between their levels is inferred. Two substations farther apart
-# are separate sites (San Pedro de Macorís: the 230 kV Quisqueya yard and a
-# 138 kV substation 620 m away have no transformer between them).
+# are separate sites (a 230 kV yard and a 138 kV substation
+# 620 m away have no transformer between them).
 _SAME_SITE_KM = 0.3
 
 # Values of OSM's ``substation`` tag of the stations that do not transform
@@ -2415,7 +2415,7 @@ def _connect_colocated_voltage_levels(
       substation features) is the nearest to both, within ``radius_km``, and
       its tag gives the higher level or one above. In a large yard the
       lower-voltage lines end up to 1 km from the centre OSM gives for it: a
-      Korean 345 kV station tagged with that level alone kept its 154 kV
+      345 kV station tagged with that level alone kept its 154 kV
       lines apart from it. As a line end belongs to its nearest station in
       :func:`_reconcile_station_voltages`. A 345 kV line that ends beside a
       station tagged 154 kV says nothing of a transformer there, nor does

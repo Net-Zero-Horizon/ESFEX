@@ -758,7 +758,7 @@ class ElementTreePanel(QWidget):
     def breadcrumb(self, element_type: str, element_id: str) -> str:
         """Return a hierarchical path string for the given element.
 
-        Example: ``"Isla de la Juventud  >  Generators  >  Diesel Unit 1"``
+        Example: ``"Mainland  >  Generators  >  Diesel Unit 1"``
         """
         cat_key = _ELEMENT_TYPE_TO_CATEGORY.get(element_type)
         if cat_key == "global_settings":

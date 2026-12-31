@@ -279,7 +279,7 @@ end
 Solve a model that may have changed since its last solve (another round of the
 line losses or of the SCOPF's contingencies) with the LP method of its first
 solve. Gurobi and CPLEX restart a changed LP from the previous basis with
-simplex, whatever method the user set: on a Cuba master that barrier solves
+simplex, whatever method the user set: on a master that barrier solves
 in 2 minutes, that dual/primal simplex ran 47+ minutes. Unless the user chose
 simplex, the previous basis is ignored for this solve (`lp_warm_start_off`)
 and the parameter is set back afterwards. Other solvers re-solve as they do.
@@ -325,7 +325,7 @@ end
 # Per solver: the parameters of a second attempt at a master solve that
 # ended `retry_worthy`. Gurobi: its own advice, "Consider using the
 # homogeneous algorithm (through parameter 'BarHomogeneous')". HiGHS: its
-# IPX barrier without crossover. On the Cuba 2027 master (representative
+# IPX barrier without crossover. On a one-year master (representative
 # days, 0.9 M rows) HiPO stopped with "no progress" at 1.5 % above the
 # optimum, IPX alone reached it in 24 min, and every variant with crossover
 # or simplex failed after 68-112 min (the dual simplex broke down
@@ -335,7 +335,7 @@ const NUMERICAL_RETRY_PARAMS = Dict{String, Vector{Pair{String, Any}}}(
     "HiGHS" => ["solver" => "ipx", "run_crossover" => "off"],
 )
 
-# The same for a dispatch window. HiGHS: the dual simplex. On Cuba's
+# The same for a dispatch window. HiGHS: the dual simplex. On one case's
 # dispatch windows (48 h, 0.2 M rows) IPX without crossover stalled again in
 # each of the 59 windows it retried, while the dual simplex solved in
 # 10-16 s each of six windows where HiPO had stopped short, two of them with
@@ -354,7 +354,7 @@ dispatch_retry_params(model) = get(DISPATCH_RETRY_PARAMS, JuMP.solver_name(model
 
 Make the model's next solve start cold: HiGHS forgets its last solution and
 basis. HiPO that stops short leaves a basis, and with it HiGHS starts the
-dual simplex of the retry from there without presolve: on Cuba's dispatch
+dual simplex of the retry from there without presolve: on one case's dispatch
 windows (0.19 M rows, 0.02 M after presolve) that retry took 90-565 s,
 against 5-12 s from cold (16 windows), and made the 5-year run take twice as
 long. Other solvers: nothing to do.
@@ -890,7 +890,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
             # ``load_shed`` enters the KCL below on the SUPPLY side, so with
             # only its ``>= 0`` declaration it is unbounded above and the
             # solver can use it as a virtual generator: shed far more than a
-            # bus consumes and export the surplus over the network. Japan:
+            # bus consumes and export the surplus over the network. In one case
             # 1 504 MW "shed" at a 33 MW bus, and 66 % of the reported load
             # shedding was this artefact rather than real unserved load, which
             # also displaced real dispatch. The single-bus balance

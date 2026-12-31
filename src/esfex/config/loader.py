@@ -68,7 +68,7 @@ class ConfigLoadError(Exception):
     """Exception raised when configuration loading fails.
 
     ``issues`` lists what is wrong, one dict per problem with ``key`` (the
-    dotted path in the YAML, e.g. ``systems.Cuba.generators.pv.rated_power``;
+    dotted path in the YAML, e.g. ``systems.mainland.generators.pv.rated_power``;
     ``""`` when the problem has no single place), ``type`` (pydantic's error
     type, or ``missing``, ``file_not_found``, ``yaml``, ``load``),
     ``message`` and ``input`` (the offending value when it is a scalar, else

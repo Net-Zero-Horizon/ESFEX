@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Quick diagnostic: build ONE operational window and log variable breakdown.
 
+Usage: python tests/variable_breakdown.py path/to/config.yaml
+
 Uses the full merged system (same as real simulation) but only builds, doesn't solve.
 """
 import sys
@@ -19,7 +21,9 @@ logger = logging.getLogger("varcount")
 def main():
     from esfex.config.loader import load_config
 
-    config_path = _ROOT / "configs" / "cuba.yaml"
+    if len(sys.argv) != 2:
+        sys.exit("Usage: python tests/variable_breakdown.py path/to/config.yaml")
+    config_path = Path(sys.argv[1])
     logger.info(f"Loading config: {config_path}")
     config = load_config(str(config_path))
 

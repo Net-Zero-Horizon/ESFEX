@@ -1178,7 +1178,7 @@ function add_acopf_power_balance!(model::Model, net::ACOPFNetwork,
         # over the network, inflating the shed metric and displacing real
         # dispatch. The previous per-node ``<= 2.0 * node_demand`` permitted
         # exactly that, up to one extra times the node's demand; the DC path
-        # (transmission_dc.jl) had no bound at all — Japan: 1 504 MW "shed" at
+        # (transmission_dc.jl) had no bound at all — in one case 1 504 MW "shed" at
         # a 33 MW bus, and 66 % of the reported load shedding was artefact.
         # Bounding each bus by its own demand is the definition of unserved
         # demand, is tighter than the per-node sum it replaces, and subsumes
@@ -1306,7 +1306,7 @@ passes none, as PowerModels' `solve_opf_branch_power_cuts!`. The result is the
 optimum of the model with every limit: one left out holds at the solution.
 Limits added in one solve stay for the next.
 
-Most limits of a real network never bind (none in the windows of Cuba
+Most limits of a real network never bind (none in the windows of one case
 tried), and tens of thousands of slack cones made Gurobi's barrier break
 down in its first iterations in one window out of five, whatever the scale of
 the model.
@@ -1369,7 +1369,7 @@ dispatch of the same model with HiGHS, and start the nonlinear solver from it.
 Ipopt starts from the values it is given, 0 where there are none. A tank or a
 reservoir that opens the window with 60,000 units and starts at 0 leaves that
 error in its first balance, and Ipopt took most of its iterations to close
-it, with steps of 1e-6: 1,219 of them (1,794 s) in a 48 h window of Cuba,
+it, with steps of 1e-6: 1,219 of them (1,794 s) in a 48 h window of one case,
 against 53 (83 s) from the DC dispatch, with the same optimum.
 """
 function optimize_from_dc!(model; kwargs...)

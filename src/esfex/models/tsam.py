@@ -275,7 +275,7 @@ def rescale_periods_to_year(
     The periods starting at *period_starts* (``period_length`` steps each)
     stand for the year with *weights* (days of the year each): their
     weighted energy should be the year's. The clustering does not ensure it
-    (Cuba, 12 TSAM periods: PV +8 %, wind −13 %). Each column is scaled on
+    (in one case, 12 TSAM periods: PV +8 %, wind −13 %). Each column is scaled on
     the periods not in *critical* (indices into *period_starts*) by one
     factor so the weighted energy of all periods equals the year's, values
     capped at full availability (1, or the column's own maximum above 1);

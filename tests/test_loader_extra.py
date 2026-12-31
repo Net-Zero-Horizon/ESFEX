@@ -793,7 +793,7 @@ def _tech(fuel="Fuel_oil", typ="Non-renewable", **kw):
 class TestTechnologyFuelLinking:
     """Candidate technologies get their fuel cost from the fuels block like
     generators: they kept fuel_cost 0, so the master built fuel-oil engines
-    as free generation (Cuba, 2,538 MW running at no fuel cost)."""
+    as free generation (2,538 MW running at no fuel cost)."""
 
     def _fuel_oil(self):
         f = _fuel(price_base=405.0, energy_content=11.2, emission_factor=0.279)

@@ -45,7 +45,7 @@ def _collect_arrays(grp: h5py.Group, key: str) -> list[tuple[str, np.ndarray]]:
     Tolerates both layouts ESFEX uses:
       * Single 3D Dataset under the key (legacy).
       * Group of per-element Datasets (current; one Dataset per
-        generator name, e.g. ``lcoe/Cuba - Antonio Maceo Thermoelectric``).
+        generator name, e.g. ``lcoe/Mainland - North Thermoelectric``).
     Returns an empty list if the key is missing or is neither.
     """
     if key not in grp:
@@ -221,7 +221,7 @@ class DashboardLoader:
     fields the JS just asked for.
 
     The ``base_prefix`` argument is the same prefix the matplotlib
-    charts use (e.g. ``"systems/Cuba"`` for per-system view, ``""``
+    charts use (e.g. ``"systems/Mainland"`` for per-system view, ``""``
     for the legacy root layout). It selects which ``summary_results``
     and ``detailed_results`` branch to read.
     """
@@ -355,7 +355,7 @@ class DashboardLoader:
         # ``summary_results.renewable_penetration`` is unreliable when
         # the solver places investment generators in the global model
         # rather than the per-system one — the per-system summary then
-        # under-counts renewable share (we observed a Cuba run where
+        # under-counts renewable share (we observed a run where
         # summary said 10% but the actual mix was 57%). Deriving from
         # the mix ensures the Trajectory line and the Mix stack agree
         # by construction, regardless of solver bookkeeping quirks.
@@ -454,7 +454,7 @@ class DashboardLoader:
             # Normalise to (nodes, hours) — ``demand`` is stored (hours, nodes)
             # while per-node result arrays are (nodes, hours) — so the node
             # slice and per-hour sum below act on the right axes. Without it,
-            # nodes > hours (all of Japan: 72 nodes > 24 h) mis-reads demand and
+            # nodes > hours (72 nodes > 24 h in one case) mis-reads demand and
             # inflates the shed share (184% instead of the true 69%).
             arr = orient_to_node_hours(arr, n_hours)
             s = arr.sum(axis=0).astype(float)
@@ -1116,8 +1116,8 @@ class DashboardLoader:
     # attrs are model-wide scalars: the same numbers regardless of which
     # subsystem the user picks. That's by design in the Julia
     # ``CostBreakdown`` struct (``types.jl:1429``) — every component is a
-    # ``Float64``, not a vector. To answer "what does Cuba cost vs
-    # IslaJuventud", we re-compute the operational components in Python
+    # ``Float64``, not a vector. To answer "what does one system cost vs
+    # another", we re-compute the operational components in Python
     # by walking the per-node-per-hour datasets the solver already
     # exports and weighting them with the per-node cost coefficients
     # from ``system_configuration``. This reproduces what
@@ -1670,7 +1670,7 @@ class DashboardLoader:
 
     def _system_node_range(self, f: h5py.File, bp: str) -> Optional[tuple[int, int]]:
         """Global node index range [lo, hi) owned by the system behind
-        ``bp`` (e.g. ``systems/Cuba``), from the run's subsystem offsets.
+        ``bp`` (e.g. ``systems/Mainland``), from the run's subsystem offsets.
         Returns None for single-system runs (→ use all nodes)."""
         if not bp:
             return None
@@ -1740,11 +1740,11 @@ class DashboardLoader:
     # do NOT match the ``@name`` attribute the solver wrote into
     # ``system_configuration/generators``: the dataset key often
     # comes from an OSM/geo lookup (e.g.
-    # ``"Cuba - 10 De Octubre (nuevitas) Powerplant"``) while the
-    # config name is ``"Cuba/Termoeléctrica 10 de Octubre"``. So an
+    # ``"Mainland - 5 De Mayo (north port) Powerplant"``) while the
+    # config name is ``"Mainland/Termoeléctrica 5 de Mayo"``. So an
     # exact-string lookup misses most plants and the chart falls
     # back to keyword guessing on the dataset name — which in turn
-    # only matched English keywords, so all Cuban Spanish names
+    # only matched English keywords, so all Spanish names
     # (``Parque Fotovoltaico``, ``Eólico``, ``Hidroeléctrica``,
     # ``Bioeléctrica``, ``Termoeléctrica``) ended up in "Other".
     #
@@ -1763,8 +1763,8 @@ class DashboardLoader:
         config plant name plus its declared fuel. Lookup is a
         token-intersection score (see :meth:`_canonical_tech`), not
         an exact-string compare — that lets us match
-        ``"Cuba/Termoeléctrica 10 de Octubre"`` (config) against
-        ``"Cuba - 10 De Octubre (nuevitas) Powerplant"`` (dataset).
+        ``"Mainland/Termoeléctrica 5 de Mayo"`` (config) against
+        ``"Mainland - 5 De Mayo (north port) Powerplant"`` (dataset).
         """
         if system in self._fuel_map_cache:
             return self._fuel_map_cache[system]
@@ -1793,8 +1793,7 @@ class DashboardLoader:
     _STOPWORDS = frozenset({
         "the", "de", "del", "la", "el", "los", "las", "y", "and",
         "power", "powerplant", "powerstation", "station", "plant",
-        "node", "generator", "investment", "cuba", "islajuventud",
-        "isla", "juventud", "thermoelectric", "thermoelec",
+        "node", "generator", "investment", "thermoelectric", "thermoelec",
         # Frequent Spanish prefixes that appear in many plant names
         # but don't disambiguate them:
         "parque", "central", "ramal",
@@ -1811,14 +1810,17 @@ class DashboardLoader:
         """
         import re
         # Normalise separators and parens to whitespace
-        cleaned = re.sub(r"[\/\-\(\)\[\]]+", " ", name.lower())
-        sys_lower = system.lower()
+        def split(text: str) -> list[str]:
+            return re.sub(r"[\/\-\(\)\[\]]+", " ", text.lower()).split()
+
+        # Each word of the system's name ("South Island"), as it leads every name
+        sys_tokens = {t.strip(".,;:") for t in split(system)}
         tokens = set()
-        for raw in cleaned.split():
+        for raw in split(name):
             t = raw.strip(".,;:")
             if not t:
                 continue
-            if t in cls._STOPWORDS or t == sys_lower:
+            if t in cls._STOPWORDS or t in sys_tokens:
                 continue
             tokens.add(t)
         return tokens
@@ -1861,7 +1863,7 @@ class DashboardLoader:
 
     # Substring keyword fallback. Order matters: more specific keys
     # must come before generic ones (``"fuel oil"`` before ``"oil"``).
-    # Mixes English + Spanish to cover Cuban plant naming conventions.
+    # Mixes English + Spanish to cover Spanish plant naming conventions.
     _KEYWORD_BUCKETS = (
         # Renewable — Solar / PV
         ("fotovoltaic",    "Solar"),
@@ -1927,7 +1929,7 @@ class DashboardLoader:
              name mismatch (Spanish display name vs OSM-derived key).
           2. **Single-token + unique fuel match**: if exactly one
              config entry shares ≥1 token, accept it (handles short
-             names with one distinctive word, e.g. ``"Hanabanilla"``).
+             names with one distinctive word, e.g. ``"Riverbend"``).
           3. **Keyword fallback**: substring match on the lowercased
              name against the extended ES+EN keyword list.
           4. ``"Other"`` if everything fails (so a single bucket

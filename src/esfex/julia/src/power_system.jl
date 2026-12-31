@@ -728,7 +728,7 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     # Load shedding penalty (VOLL × MWh) — node-level
     #
     # With a sectoral decomposition, the sectors' shed is priced at
-    # VOLL × criticality below (cuba.yaml: medium=10, high=100,
+    # VOLL × criticality below (e.g. medium=10, high=100,
     # critical=1000); only the unclassified remainder
     # (load_shed − Σ sectoral shed, see add_sectoral_demand_constraints!)
     # is priced here, at VOLL × the node's demand-weighted mean criticality
@@ -772,7 +772,7 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     # 40–65% annual curtailment vs the configured 5% ratio, despite every day
     # having an identical solar profile (so master and operational should
     # agree). Until that disconnect is root-caused, expose the configured
-    # `curtailment_cost` ($/MWh, ~$20 in cuba.yaml) directly in the operational
+    # `curtailment_cost` ($/MWh) directly in the operational
     # objective so the LP and the master (via NPV) trade curtailment against
     # storage capex on an explicit economic basis.
     # Priced per node, at its system's price: curtailment and the static and
@@ -1261,7 +1261,7 @@ function add_demand_constraints!(model, vars::PowerSystemVariables, input;
         # It enters the power balance above on the SUPPLY side, so leaving it
         # unbounded turns it into virtual generation: the solver "sheds" far
         # more than a bus consumes and exports the surplus over the network.
-        # Japan: 1 504 MW shed at a 33 MW bus, and 66 % of the reported
+        # In one case 1 504 MW were shed at a 33 MW bus, and 66 % of the reported
         # load shedding was this artefact rather than real unserved load.
         # Relaxing the VOLL penalty is not a substitute for the bound — an
         # expensive virtual generator is still a virtual generator, and it
@@ -4747,7 +4747,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         # `total_curt = sum(curt)` below and by the Python
         # `_aggregate_buses_to_nodes(..., "sum")` — recovers the original node
         # value. A plain copy inflates the total by the number of buses per
-        # node (e.g. ~40× for Cuba's 398-bus / 10-node network).
+        # node (e.g. ~40× for a 398-bus / 10-node network).
         buses_per_node = zeros(Int, n_node)
         for b in 1:n_bus
             buses_per_node[b2n[b]] += 1

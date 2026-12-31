@@ -24,16 +24,16 @@ def _gen(name, fuel, gtype):
 
 # A Grid-Builder-style fleet: real fuels, non-English names, empty tech catalog.
 FLEET = [
-    _gen("Hokkaido/泊発電所", "Nuclear", "Non-renewable"),
-    _gen("Hokkaido/苫東厚真火力発電所", "Coal", "Non-renewable"),
-    _gen("Hokkaido/石狩湾新港発電所", "Natural_gas", "Non-renewable"),
-    _gen("Hokkaido/京極発電所", "Water", "Renewable"),
-    _gen("Hokkaido/森地熱発電所", "Geothermal", "Renewable"),
-    _gen("Hokkaido/Setana wind farm", "Wind", "Renewable"),
-    _gen("Hokkaido/Tomatoh Solar", "Sun", "Renewable"),
-    _gen("Hokkaido/知内発電所", "Fuel_oil", "Non-renewable"),
-    _gen("Hokkaido/紋別バイオマス", "Biomass", "Renewable"),
-    _gen("Hokkaido/pumped hydro", "Other", "Storage"),
+    _gen("North/泊発電所", "Nuclear", "Non-renewable"),
+    _gen("North/苫東厚真火力発電所", "Coal", "Non-renewable"),
+    _gen("North/石狩湾新港発電所", "Natural_gas", "Non-renewable"),
+    _gen("North/京極発電所", "Water", "Renewable"),
+    _gen("North/森地熱発電所", "Geothermal", "Renewable"),
+    _gen("North/Setana wind farm", "Wind", "Renewable"),
+    _gen("North/Tomatoh Solar", "Sun", "Renewable"),
+    _gen("North/知内発電所", "Fuel_oil", "Non-renewable"),
+    _gen("North/紋別バイオマス", "Biomass", "Renewable"),
+    _gen("North/pumped hydro", "Other", "Storage"),
 ]
 
 
@@ -43,16 +43,16 @@ def test_fuel_fallback_groups_by_real_technology():
     assert gtm, "map must not be empty when generators carry a fuel"
 
     expected = {
-        "Hokkaido/泊発電所": ("Nuclear", "thermal"),
-        "Hokkaido/苫東厚真火力発電所": ("Coal", "thermal"),
-        "Hokkaido/石狩湾新港発電所": ("Gas", "thermal"),
-        "Hokkaido/京極発電所": ("Hydro", "renewable"),
-        "Hokkaido/森地熱発電所": ("Geothermal", "renewable"),
-        "Hokkaido/Setana wind farm": ("Wind", "renewable"),
-        "Hokkaido/Tomatoh Solar": ("Solar", "renewable"),
-        "Hokkaido/知内発電所": ("Fuel oil", "thermal"),
-        "Hokkaido/紋別バイオマス": ("Biomass", "renewable"),
-        "Hokkaido/pumped hydro": ("Storage", "storage_discharge"),
+        "North/泊発電所": ("Nuclear", "thermal"),
+        "North/苫東厚真火力発電所": ("Coal", "thermal"),
+        "North/石狩湾新港発電所": ("Gas", "thermal"),
+        "North/京極発電所": ("Hydro", "renewable"),
+        "North/森地熱発電所": ("Geothermal", "renewable"),
+        "North/Setana wind farm": ("Wind", "renewable"),
+        "North/Tomatoh Solar": ("Solar", "renewable"),
+        "North/知内発電所": ("Fuel oil", "thermal"),
+        "North/紋別バイオマス": ("Biomass", "renewable"),
+        "North/pumped hydro": ("Storage", "storage_discharge"),
     }
     for name, (label, cat) in expected.items():
         info = rc._resolve_gen_tech(name, gtm)
@@ -71,12 +71,12 @@ def test_no_generator_collapses_to_other():
 def test_real_technology_catalog_still_wins():
     """When a TechnologyConfig catalog resolves the generator, it is used
     verbatim — the fuel fallback only applies to unmapped generators."""
-    gens = [{"name": "Cuba/WT1", "fuel": "Wind", "type": "Renewable",
+    gens = [{"name": "Mainland/WT1", "fuel": "Wind", "type": "Renewable",
              "technology": "tech_wind"}]
-    techs = [{"key": "Cuba__tech_wind", "name": "Cuba/Wind Turbine",
+    techs = [{"key": "Mainland__tech_wind", "name": "Mainland/Wind Turbine",
               "color": "#123456", "type": "renewable"}]
     gtm = rc._build_gen_tech_map(gens, techs)
-    info = rc._resolve_gen_tech("Cuba/WT1", gtm)
+    info = rc._resolve_gen_tech("Mainland/WT1", gtm)
     assert info["label"] == "Wind Turbine"   # from catalog, not the fuel bucket
     assert info["color"] == "#123456"
 
@@ -91,13 +91,13 @@ def test_fuel_tech_info_helper():
 def test_orient_to_node_hours_handles_transposed_demand():
     """``demand`` is stored (hours, nodes) while per-node result arrays are
     (nodes, hours). The orientation helper must normalise both to
-    (nodes, hours) so a run with more nodes than hours (all of Japan: 72
+    (nodes, hours) so a run with more nodes than hours (72
     nodes > 24 h) reports the true load-shed share (69%) and not 184%.
     """
     import numpy as np
 
     n_hours = 24
-    # Japan-scale: 72 nodes, 24 hours — the case that broke.
+    # Country scale: 72 nodes, 24 hours — the case that broke.
     demand = np.arange(n_hours * 72, dtype=float).reshape(n_hours, 72)  # (24,72)
     loss = np.arange(72 * n_hours, dtype=float).reshape(72, n_hours)    # (72,24)
 
@@ -109,7 +109,7 @@ def test_orient_to_node_hours_handles_transposed_demand():
     assert od.sum(axis=0).shape == (n_hours,)
     assert od.sum() == demand.sum()    # total invariant under transpose
 
-    # Tokyo-scale: 5 nodes < 24 hours — both layouts already correct.
+    # A few nodes: 5 nodes < 24 hours — both layouts already correct.
     d5 = np.zeros((n_hours, 5))
     assert rc.orient_to_node_hours(d5, n_hours).shape == (5, n_hours)
     l5 = np.zeros((5, n_hours))

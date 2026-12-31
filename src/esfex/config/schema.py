@@ -3,7 +3,7 @@ Pydantic configuration schema for ESFEX.
 
 Defines strongly-typed dataclass models for all configuration entities:
 - ESFEXConfig: Top-level configuration container
-- SystemConfig: Per-system (e.g., Cuba, Jamaica) configuration
+- SystemConfig: Per-system (e.g., Mainland, Island) configuration
 - GeneratorConfig, BatteryConfig, NodeConfig, FuelConfig, etc.
 """
 
@@ -3074,7 +3074,7 @@ class ESFEXConfig(BaseModel):
     @property
     def unknown_keys(self) -> list[str]:
         """Keys of the loaded file that ESFEX ignores (misspelt or obsolete),
-        as dotted paths such as ``systems.Cuba.generators.gas_1.dorop``."""
+        as dotted paths such as ``systems.mainland.generators.gas_1.dorop``."""
         return list(self._unknown_keys)
 
     @model_validator(mode="after")

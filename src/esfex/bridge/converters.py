@@ -543,7 +543,7 @@ def node_bus_mapping_required(buses, num_nodes: int) -> bool:
     buses were dropped). Under the old test the mapping was skipped and
     node-indexed arrays were consumed *positionally* as bus-indexed ones, so
     each node past the first bus-less node had its capacity silently relocated
-    onto another node's bus — Japan: 70 % of 330 GW landed on the wrong bus, so
+    onto another node's bus — in one case 70 % of 330 GW landed on the wrong bus, so
     34 % of load shed at VOLL while that capacity sat idle (and renewables were
     curtailed at the same hour). The same skip left bus-level results
     un-aggregated, exported as if node-level.

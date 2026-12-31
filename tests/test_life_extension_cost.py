@@ -77,7 +77,7 @@ def test_no_candidate_stays_free_and_warns_once(caplog):
 def test_cost_set_where_the_unit_is_does_not_warn(caplog):
     """Only the nodes with capacity count: a unit priced at every node it
     occupies (0 elsewhere) warned that extending its life was free when no
-    candidate shared its fuel (Cuba: every plant)."""
+    candidate shared its fuel (every plant of one case)."""
     adapters._FREE_EXTENSION_WARNED.clear()
     gen = _make_generator("Old", "Non-renewable", "Coal", [100.0, 0.0],
                           invest_cost=[8.0, 0.0])

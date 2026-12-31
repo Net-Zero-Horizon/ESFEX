@@ -146,8 +146,8 @@ class TestMasterOutageInput:
 class TestInitialShareWithOutages:
     def test_outages_reduce_the_initial_share(self, tmp_path):
         """The initial RE share (the first growth cap's anchor) counts the
-        renewables' scheduled outages, as the dispatch does: Cuba 2025's
-        pv_2025 is out until each park is commissioned."""
+        renewables' scheduled outages, as the dispatch does (a solar
+        fleet out until each park is commissioned)."""
         gens = {"solar": _make_generator("Solar", "Renewable", "Sun", [100.0, 100.0],
                                          availability_file="solar.csv",
                                          degradation_rate=[0.0, 0.0])}

@@ -246,3 +246,18 @@ def test_uc_overview_of_a_year_with_a_failed_window(tmp_path):
     # Coal 40 + gas 25 MW at a dispatched step, a gap at a failed one
     assert sum(s["values"][0] for s in dispatch["series"]) == pytest.approx(65.0)
     assert all(s["values"][30] is None for s in dispatch["series"])
+
+
+def test_the_words_of_the_system_name_do_not_match_plants():
+    """Every unit of a system carries its name, so a word of it says nothing
+    about which plant a dataset is."""
+    tokens = DashboardLoader._significant_tokens
+    assert tokens("South Island/Riverbend 2", "South Island") == {"riverbend", "2"}
+    assert tokens("Investment South Island - Solar PV", "South Island") == {"solar", "pv"}
+    # Without the rule the system's word and "solar" would make two matches
+    fuel_map = [(tokens("Mainland/Solar Creek", "Mainland"), "Hydro")]
+    assert DashboardLoader({}, {})._canonical_tech(
+        "Mainland - Solar Park", fuel_map, "Mainland") == "Hydro"  # one match, unique
+    fuel_map.append((tokens("Mainland/Solar Farm", "Mainland"), "Sun"))
+    assert DashboardLoader({}, {})._canonical_tech(
+        "Mainland - Solar Park", fuel_map, "Mainland") == "Solar"

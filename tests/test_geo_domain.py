@@ -128,7 +128,7 @@ def test_domain_bounds_spans_all_rings():
 
 
 def test_multiring_domain_keeps_disjoint_island_features():
-    # The Japan bug: a feature on a second island must survive the polygon
+    # A feature on a second island must survive the polygon
     # clip when the domain is multi-ring (was dropped when only the largest
     # ring was kept).
     from esfex.visualization.workflows.grid_mapping_fetchers import (
@@ -156,8 +156,8 @@ class TestLineEndsInDomain:
     """A power line belongs to the domain when both of its ends lie in it,
     the rule of PyPSA-Earth. The earlier rules looked at the vertices in
     between: the Geofabrik reader kept a line by the mean of its vertices,
-    which for a sea crossing falls in the water (Japan lost the three
-    Hokkaido-Honshu and Kii Channel cables and a 97 km overhead section
+    which for a sea crossing falls in the water (three sea
+    cables were lost, and a 97 km overhead section
     whose mean falls in a bay), and the clip kept any line with one vertex
     inside, a line that leaves the domain included."""
 
@@ -220,7 +220,7 @@ class TestLineEndsInDomain:
 
 class TestCountryArea:
     """A country is fetched with its waters. Clipped to Natural Earth's 1:10m
-    outline, South Korea lost 62 GW of plants on reclaimed land or on the
+    outline, one country lost 62 GW of plants on reclaimed land or on the
     shore: a point at sea now belongs to the country of the nearest land, and
     one on the land of another country never does."""
 

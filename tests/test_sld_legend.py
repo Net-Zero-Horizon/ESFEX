@@ -2,7 +2,7 @@
 
 A line is drawn in the colour of its voltage (the Voltage Levels rows), but
 the Transmission Line sample took the colour of the first line drawn: red on
-Hokkaido, where that line joins buses of different voltages. Such lines are
+a network where that line joins buses of different voltages. Such lines are
 drawn red and dashed and now have their own legend row.
 
 The renderer is JavaScript, so the test loads ``sld.html`` in an offscreen

@@ -1,9 +1,9 @@
 """Each system of a merged multi-system run keeps its own CO2 budget.
 
 The merge used to give the merged system the first system's budget and the
-largest ``co2_budget_violation`` penalty: in the Cuba case (Cuba 50 $/t,
-IslaJuventud 500 $/t, both 1 Mt/year) every tonne Cuba emitted over 1 Mt was
-priced at 500 $/t, and IslaJuventud's emissions counted against Cuba's budget.
+largest ``co2_budget_violation`` penalty: with a system A at 50 $/t
+and a system B at 500 $/t, both 1 Mt/year, every tonne A emitted over 1 Mt was
+priced at 500 $/t, and B's emissions counted against A's budget.
 """
 
 import sys

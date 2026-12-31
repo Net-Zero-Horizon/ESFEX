@@ -2067,7 +2067,7 @@ class Orchestrator:
             return [int(v) for v in _pad(arr, sys_idx, default)]
 
         # Each subsystem was built independently by the Grid Builder, so their
-        # bus_id namespaces overlap (e.g. Hokkaido and Tohoku both have
+        # bus_id namespaces overlap (e.g. two of them both have
         # 'bus_2190'). Merging them into one SystemConfig requires globally
         # unique bus_ids, so namespace each subsystem's bus_id by its system
         # name. Applied only for a genuine multi-system merge so single-system
@@ -2384,7 +2384,7 @@ class Orchestrator:
         # PowerSystemAdapter._build_transmission_lines silently skips lines
         # whose from_bus/to_bus are None (see adapters.py: "if from_bus is
         # not None and to_bus is not None"). Without explicit bus indices
-        # the DC OPF never sees the inter-system edge and Cuba ↔ Isla
+        # the DC OPF never sees the inter-system edge and the
         # cross-system flow is silently zero.
         first_bus_of_node: dict[int, int] = {}
         for bus_idx, bus in enumerate(merged_buses):
@@ -10319,8 +10319,8 @@ class Orchestrator:
     def _build_system_unit_mapping(self) -> dict[str, dict]:
         """Map generators/batteries to their owning subsystem.
 
-        Uses name prefixes (``"IslaJuventud/Solar PV"``,
-        ``"Investment Cuba/Solar PV"``) to assign each unit in
+        Uses name prefixes (``"Island/Solar PV"``,
+        ``"Investment Mainland/Solar PV"``) to assign each unit in
         ``self._gen_names`` / ``self._bat_names`` to the correct system.
 
         Returns
@@ -11034,7 +11034,7 @@ class Orchestrator:
         """Sanitize a name for use as an HDF5 dataset name.
 
         HDF5 interprets ``/`` as a path separator, so names like
-        ``"Cuba/Solar PV"`` would create nested groups instead of a
+        ``"Mainland/Solar PV"`` would create nested groups instead of a
         flat dataset.  Replace ``/`` with `` - ``.
         """
         return name.replace("/", " - ")

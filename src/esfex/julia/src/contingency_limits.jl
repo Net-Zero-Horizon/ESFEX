@@ -3,7 +3,7 @@ contingency_limits.jl - Post-contingency branch limits of the SCOPF, on demand
 
 A network of L branches (lines and transformers) has 2·L·(L-1) limits per
 step (branch l after the outage of branch k, in each direction), 3.4 million
-in a 48 h window of Cuba, and few of them bind. The model is solved without them, the flows after every outage
+in a 48 h window of one case, and few of them bind. The model is solved without them, the flows after every outage
 are computed from the solution with the LODF, the limits passed are added,
 and the model is solved again until none is (`optimize_contingencies!`), as
 PowerModelsSecurityConstrained does in `run_c1_scopf_ptdf_cuts!`.

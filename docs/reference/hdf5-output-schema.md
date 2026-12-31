@@ -1,6 +1,6 @@
 # HDF5 Output Schema
 
-The runner writes one HDF5 file per run, named `<config_stem>_<ddmmyyyy>_<HHMM>.h5` (for example `isla_juventud_15012026_1030.h5`) in the output directory. Without a config path the system name replaces the stem. The file is created by `Orchestrator._initialize_hdf5()`, extended once per year by `_append_year_to_hdf5()`, and closed by `_finalize_hdf5()` (see `src/esfex/runner.py`).
+The runner writes one HDF5 file per run, named `<config_stem>_<ddmmyyyy>_<HHMM>.h5` (for example `island_15012026_1030.h5`) in the output directory. Without a config path the system name replaces the stem. The file is created by `Orchestrator._initialize_hdf5()`, extended once per year by `_append_year_to_hdf5()`, and closed by `_finalize_hdf5()` (see `src/esfex/runner.py`).
 
 ## File Structure Overview
 
@@ -229,7 +229,7 @@ This group is present when the optimizer exports per-component cost data. The [F
 ```python
 import h5py
 
-with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
+with h5py.File("island_15012026_1030.h5", "r") as f:
     if "cost_breakdown" in f:
         for year_key in sorted(f["cost_breakdown"].keys()):
             attrs = dict(f[f"cost_breakdown/{year_key}"].attrs)
@@ -296,7 +296,7 @@ The node index `n` (and `i`, `j`) is always a node: when the master solves on bu
 
 ### Dataset Naming
 
-Datasets inside per-unit groups are named after the unit's `name`, with `/` replaced by ` - ` (so `Cuba/Solar PV` becomes `Cuba - Solar PV`). A name already used by another generator (or, in battery groups, another battery; in electrolyzer groups, another electrolyzer) gets a ` (1)`, ` (2)`, ... suffix: two units named `Gas` are written as `Gas` and `Gas (1)`. A unit has the same dataset name in every per-unit group (`generation/`, `lcoe/`, `technology_selling_prices/`, ...; `battery_soc/`, `battery_charge/`, ...). Readers that look up a unit's configuration by name (financial analysis, results charts) strip the suffix.
+Datasets inside per-unit groups are named after the unit's `name`, with `/` replaced by ` - ` (so `Island/Solar PV` becomes `Island - Solar PV`). A name already used by another generator (or, in battery groups, another battery; in electrolyzer groups, another electrolyzer) gets a ` (1)`, ` (2)`, ... suffix: two units named `Gas` are written as `Gas` and `Gas (1)`. A unit has the same dataset name in every per-unit group (`generation/`, `lcoe/`, `technology_selling_prices/`, ...; `battery_soc/`, `battery_charge/`, ...). Readers that look up a unit's configuration by name (financial analysis, results charts) strip the suffix.
 
 Each `generation/{name}` dataset carries the attributes `fuel` (declared fuel, `""` if none), `is_renewable` (the unit is of type `Renewable`, what the RE share counts as renewable), `shape`, `units` and `rated_power`: the unit's MW in service in the year, per node, the capacity the dispatch charges fixed O&M on. For an existing unit this is its rated power after the master's retirements and life extension (development runs), or, without a master, its rated power degraded with age and 0 past its `life_time`; for a unit the master built (see [Virtual Generator and Battery Datasets](#virtual-generator-and-battery-datasets)), its built capacity in service. `battery_discharge/{name}` carries the battery's discharge power in service the same way (not degraded; 0 past its `life_time` unless the master keeps it); for a battery the master built, its rated power (the master degrades the power it dispatches, but fixed O&M stays on the power built; older files hold the degraded power). The results dashboard, the results charts (installed capacity, reserve margin) and the financial analysis read it; for files written before this version, where only the units the master built carry it, they use the configured `rated_power` (`MaxDischargePower`) of the other units.
 
@@ -662,7 +662,7 @@ Virtual units use the same dataset structure as their physical counterparts.
 
 ### Identifying Virtual Units
 
-Virtual unit names start with `"Investment "`, followed by the technology's dataset name (`Investment Cuba - Solar PV` for technology `Cuba/Solar PV`). They do not appear in `system_configuration/generators/` or `batteries/`, which only list the configured units; the candidate technologies are in `system_configuration/technologies/` and `battery_technologies/`. The results dashboard, the results charts and the financial analysis cost a virtual unit with its technology's operating costs, and charge its fixed O&M, like every unit's, on the `rated_power` attribute of its `generation/` (or `battery_discharge/`) dataset.
+Virtual unit names start with `"Investment "`, followed by the technology's dataset name (`Investment Island - Solar PV` for technology `Island/Solar PV`). They do not appear in `system_configuration/generators/` or `batteries/`, which only list the configured units; the candidate technologies are in `system_configuration/technologies/` and `battery_technologies/`. The results dashboard, the results charts and the financial analysis cost a virtual unit with its technology's operating costs, and charge its fixed O&M, like every unit's, on the `rated_power` attribute of its `generation/` (or `battery_discharge/`) dataset.
 
 ---
 
@@ -810,7 +810,7 @@ Readers also accept `records` written as a string dataset with one JSON object p
 ```python
 import json, h5py
 
-with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
+with h5py.File("island_15012026_1030.h5", "r") as f:
     if "diagnostics/warnings" in f:
         for row in f["diagnostics/warnings/records"][()]:
             print(row["count"], row["level"].decode(), row["message"].decode())
@@ -980,7 +980,7 @@ The technology axes have length 1 (all zeros) when the system has no technologie
 import h5py
 import numpy as np
 
-with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
+with h5py.File("island_15012026_1030.h5", "r") as f:
     # --- Metadata ---
     num_years = f.attrs["num_years"]
     num_nodes = f.attrs["num_nodes"]
@@ -1006,7 +1006,7 @@ with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
 ```python
 import h5py
 
-with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
+with h5py.File("island_15012026_1030.h5", "r") as f:
     year_grp = f["detailed_results/year_2030_threshold_0"]
     techs = f["system_configuration/technologies"]
 
@@ -1024,7 +1024,7 @@ with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
 import h5py
 import matplotlib.pyplot as plt
 
-with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
+with h5py.File("island_15012026_1030.h5", "r") as f:
     soc_grp = f["detailed_results/year_2030_threshold_0/battery_soc"]
     name = next(iter(soc_grp))
     soc = soc_grp[name][:]                   # (num_nodes, hours)
@@ -1045,7 +1045,7 @@ with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
 ```python
 import h5py
 
-with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
+with h5py.File("island_15012026_1030.h5", "r") as f:
     hours = f["detailed_results/year_2030_threshold_0/electricity_prices"].shape[0]
     demand = f["detailed_results/year_2030_threshold_0/demand"][:]
     if demand.shape[0] == hours and demand.shape[1] != hours:
@@ -1060,7 +1060,7 @@ with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
 import h5py
 import numpy as np
 
-with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
+with h5py.File("island_15012026_1030.h5", "r") as f:
     year_grp = f["detailed_results/year_2030_threshold_0"]
 
     # System-average prices
@@ -1082,7 +1082,7 @@ with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
 ```python
 import h5py
 
-with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
+with h5py.File("island_15012026_1030.h5", "r") as f:
     if "mga" in f:
         mga = f["mga"]
         n_alts = mga.attrs["num_alternatives"]
@@ -1113,7 +1113,7 @@ with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
 ```python
 import h5py
 
-with h5py.File("isla_juventud_15012026_1030.h5", "r") as f:
+with h5py.File("island_15012026_1030.h5", "r") as f:
     gen_grp = f["detailed_results/year_2035_threshold_0/generation"]
 
     # List all generators (original + virtual)
@@ -1134,14 +1134,14 @@ Multiply sums by `temporal_resolution_hours` to get MWh.
 
 ### With the CLI
 
-`esfex summary results/isla_juventud_15012026_1030.h5` prints the per-year KPIs, the run's warnings and the master's binding constraints (`--json` for a JSON object; see [Using ESFEX from Scripts and Agents](../user-guide/scripts-and-agents.md)).
+`esfex summary results/island_15012026_1030.h5` prints the per-year KPIs, the run's warnings and the master's binding constraints (`--json` for a JSON object; see [Using ESFEX from Scripts and Agents](../user-guide/scripts-and-agents.md)).
 
 ```bash
 # Export to CSV (one folder per scenario under ./csv_results/)
-esfex export -r isla_juventud_15012026_1030.h5 -f csv -o ./csv_results/
+esfex export -r island_15012026_1030.h5 -f csv -o ./csv_results/
 
-# Export to Excel: writes ./export/isla_juventud_15012026_1030.xlsx
-esfex export -r isla_juventud_15012026_1030.h5 -f excel -o ./export/
+# Export to Excel: writes ./export/island_15012026_1030.xlsx
+esfex export -r island_15012026_1030.h5 -f excel -o ./export/
 ```
 
 `-o` is always a directory. The export command has no year filter. See [Results Export § Export Commands](../user-guide/results-export.md#export-commands) for what each format contains and its limitations.

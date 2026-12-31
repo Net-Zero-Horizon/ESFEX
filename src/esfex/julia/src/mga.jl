@@ -22,7 +22,7 @@ over `span`, the largest magnitude the objective can reach as written.
 The objectives of the alternatives weigh each build by `1 / x_max`: their
 coefficients are 1e-6 to 1e-2 for limits of hundreds to hundreds of
 thousands of MW and their values a few units, in a model whose costs and
-budget row are in \$ (coefficients of 1 to 1e7, a slack of 1e8). On the Cuba
+budget row are in \$ (coefficients of 1 to 1e7, a slack of 1e8). On one
 master (2 years, 4 representative days, 0.5 M rows) HiGHS's interior points,
 HiPO and then IPX, stopped with "no progress" 2 % short of the optimum of
 the first alternative with the objective as written or times 10, and
@@ -86,7 +86,7 @@ the master is ESFEX's and not the user's; a method the configuration sets
 stays. The cost-optimal plan keeps the interior point.
 
 HiGHS's interior points stall on the alternatives' objectives, which weigh
-a few builds and leave the operation without cost. On the Cuba master
+a few builds and leave the operation without cost. On one master
 (2 years, 2 % slack) HiPO and then IPX ended "no progress" in 5 of the 6
 alternatives of a SPORES and an MGA run, with a feasible iterate 15 % above
 the optimum: the dual side does not converge. The dual simplex solved all

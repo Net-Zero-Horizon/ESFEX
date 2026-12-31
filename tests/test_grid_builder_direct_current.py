@@ -1,7 +1,7 @@
 """Direct current in the Grid Builder.
 
 OSM tags a DC line or cable ``frequency=0``. The Grid Builder read direct
-current from ``line=dc`` only, so Japan's four DC links (Hokkaido–Honshu,
+current from ``line=dc`` only, so four DC links (Hokkaido–Honshu,
 Hokuto–Imabetsu, Kii Channel, Hida–Shinano) were built as AC lines: they
 ended on AC buses of a near voltage, took invented 250/66 kV transformers at
 their cable landings and tied Hokkaido to Honshu as one synchronous area.
@@ -159,7 +159,7 @@ def _built_link():
 
 
 class TestRegisteredLinks:
-    """Finding 8 of the Japan–Korea case: the bundled database holds the
+    """The bundled database holds the
     rated power of the HVDC links, and the build estimated it from the
     voltage (819 MW for Hokkaido–Honshu, which is 600 MW)."""
 

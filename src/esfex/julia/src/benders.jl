@@ -146,7 +146,7 @@ that × its minimum duration (at least 1 h) for its energy, none for a day's
 share of an annual row (it takes either sign) and 0 for anything else. With no battery at a site, its charge, discharge and level are all
 fixed at 0 and the price of its stored energy is free: the solver may then
 value a MW of power alone at the value of lost load in every step, a valid
-but useless cut (Cuba: the master moved a battery it had already paid for to
+but useless cut (the master moved a battery it had already paid for to
 such a bus each iteration and the lower bound never moved). With a sliver of
 battery the level is free to move and the duals price power and energy as
 the battery can use them. A battery never raises a day's cost, and this one
@@ -742,7 +742,7 @@ benders_retry_params(model) = get(BENDERS_RETRY_PARAMS, JuMP.solver_name(model),
 Solve subproblem `sp` at the values its copies are fixed to
 (`fix_benders_copies!`), from scratch: the model is sent to a new optimizer
 (`benders_subproblem_optimizer`). A solve started from the solution of the
-plan before is no faster than one with the solver's presolve (Cuba, a year
+plan before is no faster than one with the solver's presolve (a year
 of 259 thousand rows, HiGHS: 8 to 26 s from the earlier basis and one
 failure, 9 to 13 s from scratch). True when it solved and holds duals.
 
@@ -1167,7 +1167,7 @@ Solve the Benders master `model` with the variables of `values` fixed to
 them, to extract a plan solved earlier: `values` holds what the year
 subproblems read of it (the masters of their copies), and the master gives
 the rest at its least cost. The cuts and the master's constraints hold the
-plan to the solver's tolerances only: Cuba's master, fixed to the plan of
+plan to the solver's tolerances only: one master, fixed to the plan of
 iteration 10 after 35, was infeasible in presolve and the run aborted with
 no plan. If it does not solve, the variables are held within a relative
 1e-6 of `values` instead. True when the master then holds a plan.

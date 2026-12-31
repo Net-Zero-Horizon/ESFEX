@@ -2,7 +2,7 @@
 
 The days were the peak-demand day plus the highest-peak day of each segment
 of the year, chosen from demand only. Where sunny and windy days are also
-high-demand days (Cuba: PV ×1.14, wind ×1.45, demand ×1.06 on the 5 days),
+high-demand days (in one case PV ×1.14, wind ×1.45, demand ×1.06 on the 5 days),
 the master, which weighs every day as 365 / n days, saw a sunnier, windier
 and more loaded year than the real one: it reported 95 % RE where the hourly
 dispatch of the same plan gave 65 %. The days now keep the peak day and

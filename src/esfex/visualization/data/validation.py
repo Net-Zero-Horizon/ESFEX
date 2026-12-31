@@ -536,8 +536,8 @@ def _validate_buses(state: GuiSystemState) -> list[ValidationIssue]:
             if load_buses and abs(total_frac - 1.0) > 0.01:
                 # Error (not warning): a sum != 1 double-counts (or under-counts)
                 # the node's demand on every solve, which silently invalidates
-                # results. Surfaces in QMessageBox post-import. (See cuba.yaml
-                # sum=2 incident: previously reported as warning and ignored.)
+                # results. Surfaces in QMessageBox post-import. (A sum of 2
+                # was once reported as a warning and ignored.)
                 issues.append(ValidationIssue(
                     severity="error", category="Bus",
                     message=tr("validation.msg_node_df_sum", node=node.index,
@@ -4339,7 +4339,7 @@ def auto_fix_errors(state: GuiSystemState) -> dict[str, int]:
 
     # 5. Apply realistic per-fuel defaults to generators with
     # degenerate values (min_power == rated_power, ramp == 0, etc.)
-    # — the cuba.yaml legacy case.
+    # — as in older projects.
     try:
         from esfex.visualization.workflows.grid_mapping_quality import (
             apply_realistic_generator_defaults,
@@ -5338,7 +5338,7 @@ def reduce_to_node_mesh(state: GuiSystemState,
 
     The reduction of the reduced (L2+) representation: a bus aggregation, as
     PyPSA's clustering by a busmap. It replaced the radial/series/collapse
-    pruning that stranded generation on weak sub-buses (Japan: 37 GW of gas
+    pruning that stranded generation on weak sub-buses (in one case 37 GW of gas
     behind a 504 MW line, so the DC-OPF could only deliver ~48 GW of ~250 GW
     available). It is not a Ward equivalent: every branch keeps its own
     impedance and none is computed from the buses taken out, so the flows of
@@ -5435,7 +5435,7 @@ def reduce_to_node_mesh(state: GuiSystemState,
     # so both ends always fall in the same cluster. Collapsing the node to a
     # single bus therefore turned every such converter into a self-loop and
     # deleted it, taking with it the electrical boundary it represents:
-    # Japan's 50/60 Hz split silently became one synchronous area, and the
+    # one country's 50/60 Hz split silently became one synchronous area, and the
     # DC-OPF could move unlimited power across an interface that in reality
     # is a handful of back-to-back stations.
     #

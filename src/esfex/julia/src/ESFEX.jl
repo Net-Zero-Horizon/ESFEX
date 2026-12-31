@@ -153,7 +153,7 @@ does not take natively then fails when it is added, instead of being
 reformulated without notice. The bridge layer also passed the model to the
 solver row by row instead of in one piece; with JuMP 1.30, MOI 1.51 and
 HiGHS.jl 1.23 that copy grew with the square of the model (32 s for a week
-of Cuba, 130 s for two). The AC formulations keep them, and so does any
+of one case, 130 s for two). The AC formulations keep them, and so does any
 solver outside the LP/MIP list: Clarabel and SCS take only cones, so the
 linear constraints reach them through bridges, and the cones of the conic
 relaxations are not native to every solver they run on.

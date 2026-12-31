@@ -1,7 +1,7 @@
 """Weather-fetch reliability for Grid Builder availability profiles.
 
 Two compounding bugs made availability profiles come back as all-zeros for
-grids with many generators (e.g. Japan): the fetch pool defaulted to
+grids with many generators: the fetch pool defaulted to
 ``cpu_count - 2`` workers (≈38 on a many-core box), which draws HTTP 429s from
 Open-Meteo, and the backends *swallow* a failed fetch into an all-zero series
 instead of raising — so the retry wrapper's ``return query()`` treated a

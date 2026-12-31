@@ -32,7 +32,7 @@ class Orchestrator:
 | `output_dir` | `Path` | Output directory (created if needed) |
 | `primary_system` | `SystemConfig` | All systems of `meta_network.systems` merged into one operational (bus-level) system, used for dispatch. Inter-system links become extra transmission lines |
 | `master_system` | `SystemConfig` | The same merged system at node level, used by the master problem |
-| `system_name` | `str` | The system names joined with `_` (for example `IslaJuventud_Cuba`) |
+| `system_name` | `str` | The system names joined with `_` (for example `Island_Mainland`) |
 | `state` | `Optional[SimulationState]` | Current simulation state (set during `run()`) |
 | `results` | `list[YearResults]` | The years dispatched so far, as `run()` returns them |
 | `master_solution` | `Optional[dict]` | Master problem decisions after `run(master_only=True)` (`investments`, `retirements`, `cumulative_capacities`, `re_targets`, each keyed by year), and `operation`: the master's operation on the days it models, per unit and node, as written to [`master/`](../reference/hdf5-output-schema.md#master) of the results file (`days`, and `years` keyed by year; a stochastic master: `scenarios`; empty under Benders and MGA); `None` otherwise |
@@ -49,11 +49,11 @@ The constructor also loads plugins (`PluginManager.load_all()`), gives them the 
 from esfex import load_config
 from esfex.runner import Orchestrator
 
-config = load_config("isla_juventud.yaml")
+config = load_config("island.yaml")
 orch = Orchestrator(
     config,
     output_dir="./results",
-    config_path=Path("isla_juventud.yaml"),
+    config_path=Path("island.yaml"),
 )
 ```
 

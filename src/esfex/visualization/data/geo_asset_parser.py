@@ -285,7 +285,7 @@ def _find_nearest_node(
 
 # ── Spatial bus index (grid bucketing) ───────────────────────────
 # Scanning every bus on each snap query makes the build O(features x buses) —
-# minutes-to-hours for a country-scale OSM import (e.g. Japan). Maintain a grid
+# minutes-to-hours for a country-scale OSM import. Maintain a grid
 # index instead so each query only inspects buses in the nearby cells.
 _BUS_GRID_CELL_DEG = 0.25  # ~28 km grid cells
 
@@ -575,7 +575,7 @@ def _ensure_bus_at(
     # Frequency: use the source value when present, else infer from
     # geographic location (most of the world is 50 Hz; Americas /
     # Korea / Philippines / Taiwan / Saudi Arabia / east Japan are
-    # 60 Hz). This avoids hard-coding 50 Hz on a Cuban network.
+    # 60 Hz). This avoids hard-coding 50 Hz on a 60 Hz network.
     src_freq = req_freq
     if src_freq <= 0 and infer_frequency:
         try:

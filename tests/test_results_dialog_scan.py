@@ -1,8 +1,8 @@
 """The Map Results system selector must reflect the CURRENT run only.
 
 Regression guard: ``_scan_results`` aggregated ``subsystem_names`` from every
-HDF5 file in the results directory, so old runs (often other regions, e.g.
-Japan / Isla_Juventud) leaked into the system selector alongside the actual
+HDF5 file in the results directory, so old runs (often of other
+systems) leaked into the system selector alongside the actual
 run. It must use only the latest run (files are sorted newest-first).
 """
 
@@ -37,37 +37,37 @@ def _scan(results_dir=None, results_file=None):
 
 
 def test_only_latest_run_populates_selector(tmp_path):
-    _write_run(tmp_path / "esfex_run_old.h5", ["Japan"], mtime=1000)
-    _write_run(tmp_path / "esfex_run_mid.h5", ["Isla_Juventud"], mtime=2000)
-    _write_run(tmp_path / "esfex_run_new.h5", ["Hokkaido"], mtime=3000)
+    _write_run(tmp_path / "esfex_run_old.h5", ["Country"], mtime=1000)
+    _write_run(tmp_path / "esfex_run_mid.h5", ["Island"], mtime=2000)
+    _write_run(tmp_path / "esfex_run_new.h5", ["North"], mtime=3000)
 
     names = _scan(results_dir=tmp_path)
 
-    assert "Hokkaido" in names
-    assert "Japan" not in names          # stale run must not leak
-    assert "Isla_Juventud" not in names
-    assert set(names) <= {"Hokkaido", "Global"}
+    assert "North" in names
+    assert "Country" not in names          # stale run must not leak
+    assert "Island" not in names
+    assert set(names) <= {"North", "Global"}
 
 
 def test_multi_system_latest_run_kept_together(tmp_path):
     # A genuine multi-system run keeps all its members.
-    _write_run(tmp_path / "old.h5", ["Cuba"], mtime=1000)
+    _write_run(tmp_path / "old.h5", ["Mainland"], mtime=1000)
     _write_run(tmp_path / "new.h5", ["North", "South"], mtime=3000)
 
     names = _scan(results_dir=tmp_path)
 
     assert {"North", "South"} <= set(names)
-    assert "Cuba" not in names
+    assert "Mainland" not in names
 
 
 def test_specific_file_used_directly(tmp_path):
     f = tmp_path / "run.h5"
-    _write_run(f, ["Hokkaido"], mtime=1000)
+    _write_run(f, ["North"], mtime=1000)
     # A different, newer file in the same dir must be ignored when a specific
     # file is requested.
-    _write_run(tmp_path / "other.h5", ["Japan"], mtime=5000)
+    _write_run(tmp_path / "other.h5", ["Country"], mtime=5000)
 
     names = _scan(results_dir=tmp_path, results_file=f)
 
-    assert "Hokkaido" in names
-    assert "Japan" not in names
+    assert "North" in names
+    assert "Country" not in names

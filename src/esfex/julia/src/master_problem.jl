@@ -50,7 +50,7 @@ more with them, with a warning, and they are set back afterwards
 (`solve_retrying!`). With quadratic line losses, that holds for each of their
 solves (`optimize_line_losses!`), which keep the last optimal one when a
 later one still ends short of optimal. A barrier run can lose its way
-on a large master (Cuba myopic TSAM 2027: `NUMERICAL_ERROR` after 228
+on a large master (a myopic TSAM year: `NUMERICAL_ERROR` after 228
 iterations, solved by the homogeneous barrier in 112), and a myopic run stops at the first
 year without an optimal plan. Solvers without retry parameters keep the
 status of the solve. The dispatch solves the same way, with its own retry

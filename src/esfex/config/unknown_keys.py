@@ -2,7 +2,7 @@
 Detect configuration keys that no part of ESFEX reads.
 
 The Pydantic models ignore keys they do not declare, so a misspelt or
-obsolete key (``systems.Cuba.generators.gas_1.dorop``) would be dropped
+obsolete key (``systems.mainland.generators.gas_1.dorop``) would be dropped
 without a trace. :func:`find_unknown_keys` walks a raw YAML dict alongside
 the schema and returns the full path of every key that neither the schema
 nor the loader's legacy translations (:mod:`esfex.config.legacy_keys`, shared

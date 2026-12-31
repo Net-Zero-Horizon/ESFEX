@@ -22,7 +22,7 @@ Load and validate a complete ESFEX configuration file.
 
 **Returns:** a validated `ESFEXConfig`. Keys the models do not define are dropped without an error.
 
-**Raises:** `ConfigLoadError` for a missing file, invalid YAML, a Pydantic validation error (`"Configuration validation failed at systems.Cuba.generators.gas_1:\n..."`) or any other conversion error, including a missing required unit key (`"Failed to load configuration: systems.Cuba.generators.gas_1.min_up: Required key 'min_up' is missing"`). Its `issues` give each problem's YAML key path.
+**Raises:** `ConfigLoadError` for a missing file, invalid YAML, a Pydantic validation error (`"Configuration validation failed at systems.mainland.generators.gas_1:\n..."`) or any other conversion error, including a missing required unit key (`"Failed to load configuration: systems.mainland.generators.gas_1.min_up: Required key 'min_up' is missing"`). Its `issues` give each problem's YAML key path.
 
 **Processing steps:**
 
@@ -36,9 +36,9 @@ Load and validate a complete ESFEX configuration file.
 ```python
 from esfex.config.loader import load_config
 
-config = load_config("isla_juventud.yaml")
+config = load_config("island.yaml")
 print(config.simulation_mode)         # "development"
-print(config.systems.keys())          # dict_keys(['isla_juventud'])
+print(config.systems.keys())          # dict_keys(['island'])
 print(config.primary_system.name)     # first system in meta_network.systems
 
 sys = config.primary_system
@@ -56,17 +56,17 @@ simulation_mode: development
 temporal:
   resolution_hours: 1
 systems:
-  cuba: "systems/cuba.yaml"      # file reference
-  jamaica: "systems/jamaica.yaml"
+  mainland: "systems/mainland.yaml"  # file reference
+  island: "systems/island.yaml"
 meta_network:
-  systems: [cuba, jamaica]
+  systems: [mainland, island]
 ```
 
 ```python
 # File references are resolved relative to main.yaml
 config = load_config("main.yaml")
-cuba = config.get_system("cuba")
-jamaica = config.get_system("jamaica")
+mainland = config.get_system("mainland")
+island = config.get_system("island")
 ```
 
 ### load_yaml
@@ -99,7 +99,7 @@ Load a single system file (the contents of one `systems` entry) through `_conver
 ```python
 from esfex.config.loader import load_system_config
 
-sys = load_system_config("systems/isla_juventud.yaml")
+sys = load_system_config("systems/island.yaml")
 print(f"System: {sys.name}")
 print(f"Generators: {list(sys.generators.keys())}")
 print(f"Target RE: {sys.target_re_penetration:.0%}")
@@ -187,7 +187,7 @@ class ConfigLoadError(Exception):
     issues: list[dict]   # one per problem: key, type, message, input
 ```
 
-`issues` lists what is wrong, one dict per problem: `key`, the dotted path in the YAML (`systems.Cuba.generators.pv.rated_power`, `temporal.resolution_hours`; `""` when there is no single place), `type` (Pydantic's error type such as `list_type` or `less_than_equal`; `missing` for a required key; `file_not_found`, `yaml` or `load` otherwise), `message`, and `input` (the offending value when it is a scalar, else `None`). [`esfex validate --json`](../user-guide/scripts-and-agents.md#esfex-validate-json) reports them.
+`issues` lists what is wrong, one dict per problem: `key`, the dotted path in the YAML (`systems.mainland.generators.pv.rated_power`, `temporal.resolution_hours`; `""` when there is no single place), `type` (Pydantic's error type such as `list_type` or `less_than_equal`; `missing` for a required key; `file_not_found`, `yaml` or `load` otherwise), `message`, and `input` (the offending value when it is a scalar, else `None`). [`esfex validate --json`](../user-guide/scripts-and-agents.md#esfex-validate-json) reports them.
 
 Raised by `load_config()` when:
 
@@ -196,7 +196,7 @@ Raised by `load_config()` when:
 - Pydantic validation fails (type mismatch, missing required field, value out of range, failed cross-field validator);
 - conversion fails for another reason, such as a required unit key missing.
 
-Unknown keys never raise. `load_config()` logs a warning for each key that nothing reads, with its dotted path (for example `systems.Cuba.generators.gas_1.dorop`), and returns them in `config.unknown_keys` (a list of str; empty for a clean file). `load_system_config()` logs them too. The check is `esfex.config.unknown_keys.find_unknown_keys(raw_dict)`; it uses the loader's own translation helpers (`esfex.config.legacy_keys`), so aliases, flat `dc_*` keys, case-insensitive penalty keys, `unit_*` / `bat_*` units and the Studio's metadata keys are not reported.
+Unknown keys never raise. `load_config()` logs a warning for each key that nothing reads, with its dotted path (for example `systems.mainland.generators.gas_1.dorop`), and returns them in `config.unknown_keys` (a list of str; empty for a clean file). `load_system_config()` logs them too. The check is `esfex.config.unknown_keys.find_unknown_keys(raw_dict)`; it uses the loader's own translation helpers (`esfex.config.legacy_keys`), so aliases, flat `dc_*` keys, case-insensitive penalty keys, `unit_*` / `bat_*` units and the Studio's metadata keys are not reported.
 
 ```python
 from esfex.config.loader import load_config, ConfigLoadError
