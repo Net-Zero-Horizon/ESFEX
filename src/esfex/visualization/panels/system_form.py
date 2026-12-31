@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from typing import Optional
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
@@ -24,27 +23,8 @@ from PySide6.QtWidgets import (
 from esfex.visualization.data.gui_model import GuiModel
 from esfex.visualization.data.investment_zone_edit import ZONE_MODES, ZONES_AUTO
 from esfex.visualization.i18n import tr
+from esfex.visualization.panels.year_share_table import YearShareTable
 from esfex.visualization.ui_scale import scaled
-
-
-def format_year_shares(by_year: dict[int, float]) -> str:
-    """``{2030: 0.4, 2050: 1.0}`` as the text ``2030: 0.4, 2050: 1``."""
-    return ", ".join(f"{year}: {share:g}" for year, share in sorted(by_year.items()))
-
-
-def parse_year_shares(text: str) -> Optional[dict[int, float]]:
-    """The inverse of :func:`format_year_shares` (``;`` separates as well);
-    an empty text is no year, and None a text that is not years with shares
-    from 0 to 1."""
-    by_year: dict[int, float] = {}
-    for item in re.split(r"[,;]", text):
-        if not item.strip():
-            continue
-        match = re.fullmatch(r"\s*(\d{4})\s*:\s*(\d*\.?\d+|\d+\.)\s*", item)
-        if match is None or float(match[2]) > 1.0:
-            return None
-        by_year[int(match[1])] = float(match[2])
-    return by_year
 
 
 class SystemForm(QWidget):
@@ -142,10 +122,9 @@ class SystemForm(QWidget):
         self._target_re.editingFinished.connect(self._on_changed)
         gl.addRow(tr("system_form.target_re"), self._target_re)
 
-        self._target_re_years = QLineEdit()
-        self._target_re_years.setPlaceholderText("2030: 0.4, 2050: 1")
+        self._target_re_years = YearShareTable()
         self._target_re_years.setToolTip(tr("system_form.target_re_years_tip"))
-        self._target_re_years.editingFinished.connect(self._on_changed)
+        self._target_re_years.changed.connect(self._on_changed)
         gl.addRow(tr("system_form.target_re_years"), self._target_re_years)
 
         self._min_increment = QDoubleSpinBox()
@@ -318,7 +297,11 @@ class SystemForm(QWidget):
         self._npv_max_iter.setValue(s.npv_retirement_max_iterations)
         self._npv_threshold.setValue(s.npv_retirement_threshold)
         self._target_re.setValue(s.target_re_penetration)
-        self._target_re_years.setText(format_year_shares(s.target_re_penetration_by_year))
+        # A new row starts from the year the run starts and the last year's target
+        year = re.search(r"\d{4}", self._model.global_settings.date_start)
+        self._target_re_years.first_year = int(year[0]) if year else 2025
+        self._target_re_years.first_share = s.target_re_penetration
+        self._target_re_years.set_values(s.target_re_penetration_by_year)
         self._target_re.setEnabled(not s.target_re_penetration_by_year)
         self._min_increment.setValue(s.min_annual_increment)
         self._max_increment.setValue(s.max_annual_increment)
@@ -381,11 +364,8 @@ class SystemForm(QWidget):
         s.npv_retirement_max_iterations = self._npv_max_iter.value()
         s.npv_retirement_threshold = self._npv_threshold.value()
         s.target_re_penetration = self._target_re.value()
-        by_year = parse_year_shares(self._target_re_years.text())
-        if by_year is not None:
-            s.target_re_penetration_by_year = by_year
-        # What was understood; a text that is not years and shares goes back
-        self._target_re_years.setText(format_year_shares(s.target_re_penetration_by_year))
+        self._target_re_years.first_share = s.target_re_penetration
+        s.target_re_penetration_by_year = self._target_re_years.values()
         self._target_re.setEnabled(not s.target_re_penetration_by_year)
         s.min_annual_increment = self._min_increment.value()
         s.max_annual_increment = self._max_increment.value()

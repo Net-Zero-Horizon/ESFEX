@@ -826,6 +826,11 @@
     "opt_normal": "Normal",
     "opt_high": "High"
   },
+  "year_share_table": {
+    "year": "Year",
+    "share": "Share (frac)",
+    "taken": "{year} is already in the table"
+  },
   "system_form": {
     "tab_general": "General",
     "tab_cost_limits": "Cost Limits",
@@ -848,9 +853,9 @@
     "npv_retirement_tip": "Retire the existing generators and batteries whose NPV in the master's plan is below the threshold, and re-solve the master (development runs)",
     "npv_max_iterations": "NPV Retirement Max Iterations:",
     "npv_threshold": "NPV Retirement Threshold ($):",
-    "target_re": "Target RE Penetration (frac):",
-    "target_re_years": "Targets by Year (year: frac):",
-    "target_re_years_tip": "Renewable share asked for in each named year, for example 2030: 0.4, 2050: 1. With any year here the field above is not used. The other years have no target; a myopic plan follows the straight line between the named years.",
+    "target_re": "Last Year's RE Target (frac):",
+    "target_re_years": "Targets by Year:",
+    "target_re_years_tip": "Renewable share asked for in each year of the table. With any year here the field above is not used. The other years have no target; a myopic plan follows the straight line between the years of the table.",
     "min_increment": "Min Annual Increment (frac):",
     "max_increment": "Max Annual Increment (frac):",
     "inertia_limit_thr": "Min. System Inertia (MW·s):",

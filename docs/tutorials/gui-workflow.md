@@ -199,7 +199,8 @@ Click the system name in the Element Tree. The form has three tabs.
 |-------|-------------|---------|
 | **Demand Scale (x)** | Multiplier applied to all demand | 1.0 |
 | **Discount Rate (frac)** | Discount rate for NPV | 0.05 |
-| **Target RE Penetration (frac)** | Final-year renewable share target | 0.80 |
+| **Last Year's RE Target (frac)** | Renewable share asked for in the last planned year | 0.80 |
+| **Targets by Year** | Table of years with the renewable share asked for in each, in place of the last year's | 2030: 0.40, 2050: 0.80 |
 | **Min / Max Annual Increment (frac)** | Bounds on the yearly RE increase | 0.01 / 0.10 |
 | **Enable CO2 Budget** | Activate the CO2 budget (on by default) | on |
 | **CO2 Annual Budget (tonnes/year)** | Maximum CO2 emissions per year | 500000 |

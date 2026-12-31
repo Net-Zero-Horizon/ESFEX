@@ -826,6 +826,11 @@
     "opt_normal": "Normal",
     "opt_high": "Élevé"
   },
+  "year_share_table": {
+    "year": "Année",
+    "share": "Part (frac)",
+    "taken": "{year} est déjà dans le tableau"
+  },
   "system_form": {
     "tab_general": "Général",
     "tab_cost_limits": "Limites de coût",
@@ -848,9 +853,9 @@
     "npv_retirement_tip": "Retire les générateurs et batteries existants dont la VAN dans le plan du problème maître est sous le seuil, puis résout à nouveau le maître (exécutions de développement)",
     "npv_max_iterations": "Itérations max. du retrait selon la VAN :",
     "npv_threshold": "Seuil de retrait selon la VAN ($) :",
-    "target_re": "Pénétration ER cible (frac) :",
-    "target_re_years": "Objectifs par année (année : frac) :",
-    "target_re_years_tip": "Part renouvelable demandée pour chaque année indiquée, par exemple 2030: 0.4, 2050: 1. Si une année figure ici, le champ ci-dessus n'est pas utilisé. Les autres années n'ont pas d'objectif ; un plan myope suit la droite entre les années indiquées.",
+    "target_re": "Objectif ER de la dernière année (frac) :",
+    "target_re_years": "Objectifs par année :",
+    "target_re_years_tip": "Part renouvelable demandée pour chaque année du tableau. Si une année figure ici, le champ ci-dessus n'est pas utilisé. Les autres années n'ont pas d'objectif ; un plan myope suit la droite entre les années du tableau.",
     "min_increment": "Incrément annuel min. (frac) :",
     "max_increment": "Incrément annuel max. (frac) :",
     "inertia_limit_thr": "Inertie minimale du système (MW·s) :",

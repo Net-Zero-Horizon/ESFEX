@@ -826,6 +826,11 @@
     "opt_normal": "通常",
     "opt_high": "詳細"
   },
+  "year_share_table": {
+    "year": "年",
+    "share": "比率 (frac)",
+    "taken": "{year}年はすでに表にあります"
+  },
   "system_form": {
     "tab_general": "一般",
     "tab_cost_limits": "コスト制限",
@@ -848,9 +853,9 @@
     "npv_retirement_tip": "マスター問題の計画でNPVが閾値を下回る既存の発電機と蓄電池を廃止し、マスター問題を再度解きます（開発モード）",
     "npv_max_iterations": "NPV廃止の最大反復回数:",
     "npv_threshold": "NPV廃止の閾値 ($):",
-    "target_re": "目標RE普及率 (frac):",
-    "target_re_years": "年別目標 (年: frac):",
-    "target_re_years_tip": "指定した各年に求める再エネ比率。例: 2030: 0.4, 2050: 1。ここに年があると上の欄は使われません。他の年に目標はなく、近視眼的計画では指定年の間を直線で結びます。",
+    "target_re": "最終年のRE目標 (frac):",
+    "target_re_years": "年別目標:",
+    "target_re_years_tip": "表の各年に求める再エネ比率。ここに年があると上の欄は使われません。他の年に目標はなく、近視眼的計画では表の年の間を直線で結びます。",
     "min_increment": "最小年間増加率 (frac):",
     "max_increment": "最大年間増加率 (frac):",
     "inertia_limit_thr": "最小系統慣性 (MW·s):",

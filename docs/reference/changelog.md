@@ -252,7 +252,7 @@ Per-release notes are also published on the
 - **Renewable targets by year.** `target_re_penetration_by_year` names the
   calendar years that have a renewable target and its share, as
   `{2030: 0.4, 2050: 1.0}`, in place of `target_re_penetration` in the last
-  planned year. In the Studio's system settings it is the field Targets by
+  planned year. In the Studio's system settings it is the table Targets by
   Year. The OSeMOSYS importer writes there each year's
   `REMinProductionTarget`; it kept only the last year's. The run warns when
   none of the named years is planned.

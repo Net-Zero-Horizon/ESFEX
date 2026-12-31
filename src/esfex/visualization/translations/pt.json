@@ -826,6 +826,11 @@
     "opt_normal": "Normal",
     "opt_high": "Alto"
   },
+  "year_share_table": {
+    "year": "Ano",
+    "share": "Fração (frac)",
+    "taken": "{year} já está na tabela"
+  },
   "system_form": {
     "tab_general": "Geral",
     "tab_cost_limits": "Limites de custo",
@@ -848,9 +853,9 @@
     "npv_retirement_tip": "Desativa os geradores e baterias existentes cujo VAL no plano do problema mestre fica abaixo do limiar, e resolve o mestre de novo (execuções de desenvolvimento)",
     "npv_max_iterations": "Iterações máx. da desativação por VAL:",
     "npv_threshold": "Limiar de desativação por VAL ($):",
-    "target_re": "Penetração ER alvo (frac):",
-    "target_re_years": "Metas por Ano (ano: frac):",
-    "target_re_years_tip": "Fração renovável exigida em cada ano indicado, por exemplo 2030: 0.4, 2050: 1. Com algum ano aqui, o campo acima não é usado. Os outros anos não têm meta; um plano míope segue a reta entre os anos indicados.",
+    "target_re": "Meta ER do Último Ano (frac):",
+    "target_re_years": "Metas por Ano:",
+    "target_re_years_tip": "Fração renovável exigida em cada ano da tabela. Com algum ano aqui, o campo acima não é usado. Os outros anos não têm meta; um plano míope segue a reta entre os anos da tabela.",
     "min_increment": "Incremento anual mín. (frac):",
     "max_increment": "Incremento anual máx. (frac):",
     "inertia_limit_thr": "Inércia mínima do sistema (MW·s):",
