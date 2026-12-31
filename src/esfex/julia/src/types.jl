@@ -396,18 +396,24 @@ Selecting rows (`profile[rows, :]`) or columns (`profile[:, cols]`) gives a
 `UnitProfile` that still holds a single column once.
 """
 struct UnitProfile <: AbstractMatrix{Float64}
-    data::Matrix{Float64}  # [step × bus], or [step × 1]: the same at every bus
+    # [step × bus]; [step × 1]: the same at every bus; or the distinct columns,
+    # each bus's in `column`
+    data::Matrix{Float64}
     buses::Int
     share::Vector{Float64}  # factor on every step per bus; empty: 1 at every bus
+    column::Vector{Int}     # the column of `data` of each bus; empty: its own, or the only one
 
-    function UnitProfile(data::Matrix{Float64}, buses::Int, share::Vector{Float64} = Float64[])
-        size(data, 2) == buses || size(data, 2) == 1 ||
+    function UnitProfile(data::Matrix{Float64}, buses::Int, share::Vector{Float64} = Float64[],
+                         column::Vector{Int} = Int[])
+        isempty(column) || (length(column) == buses && all(c -> 1 <= c <= size(data, 2), column)) ||
+            throw(DimensionMismatch("a unit profile names one of its columns per bus"))
+        !isempty(column) || size(data, 2) == buses || size(data, 2) == 1 ||
             throw(DimensionMismatch("a unit profile has one column or one per bus: " *
                                     "$(size(data, 2)) columns for $(buses) buses"))
         isempty(share) || length(share) == buses ||
             throw(DimensionMismatch("a unit profile has one share per bus: " *
                                     "$(length(share)) shares for $(buses) buses"))
-        return new(data, buses, share)
+        return new(data, buses, share, column)
     end
 end
 
@@ -428,21 +434,26 @@ Whether `profile` holds one column for every bus.
 """
 is_uniform(profile::UnitProfile) = size(profile.data, 2) == 1 && profile.buses != 1
 
+# The column of `data` that bus `b` reads
+Base.@propagate_inbounds data_column(profile::UnitProfile, b::Int) =
+    size(profile.data, 2) == 1 ? 1 : isempty(profile.column) ? b : profile.column[b]
+
 Base.size(profile::UnitProfile) = (size(profile.data, 1), profile.buses)
 
 Base.@propagate_inbounds function Base.getindex(profile::UnitProfile, t::Int, b::Int)
     @boundscheck checkbounds(profile, t, b)
-    v = @inbounds profile.data[t, size(profile.data, 2) == 1 ? 1 : b]
+    v = @inbounds profile.data[t, data_column(profile, b)]
     return isempty(profile.share) ? v : v * @inbounds profile.share[b]
 end
 
 Base.getindex(profile::UnitProfile, rows::AbstractVector{<:Integer}, ::Colon) =
-    UnitProfile(profile.data[rows, :], profile.buses, profile.share)
+    UnitProfile(profile.data[rows, :], profile.buses, profile.share, profile.column)
 
 function Base.getindex(profile::UnitProfile, ::Colon, cols::AbstractVector{<:Integer})
     checkbounds(profile, :, cols)
     share = isempty(profile.share) ? profile.share : profile.share[cols]
     is_uniform(profile) && return UnitProfile(profile.data, length(cols), share)
+    isempty(profile.column) || return UnitProfile(profile.data, length(cols), share, profile.column[cols])
     return UnitProfile(profile.data[:, cols], length(cols), share)
 end
 
@@ -454,7 +465,8 @@ The availability `profile` of a unit whose expected share in service at bus
 values of `profile` are not copied.
 """
 in_service(profile::UnitProfile, share::Vector{Float64}) =
-    all(==(1.0), share) ? profile : UnitProfile(profile.data, profile.buses, share)
+    all(==(1.0), share) ? profile :
+    UnitProfile(profile.data, profile.buses, share, profile.column)
 
 """
     share_in_service(availability, b) -> Float64
@@ -1893,6 +1905,12 @@ mutable struct BackedReserve
 end
 
 """
+Load shedding [bus × step] of a master's day: a variable at the buses with
+demand, 0.0 at the others, which have nothing to shed.
+"""
+const ShedMatrix = Matrix{Union{VariableRef, Float64}}
+
+"""
     PowerSystemVariables
 
 Container for all JuMP decision variables in the PowerSystem model.
@@ -1952,8 +1970,8 @@ mutable struct PowerSystemVariables
     reserve_static_loss::Any
     reserve_dynamic_loss::Any
 
-    # Load shedding (node × hour)
-    load_shed::Array{VariableRef, 2}
+    # Load shedding (bus × hour)
+    load_shed::Union{Matrix{VariableRef}, ShedMatrix}
 
     # EV variables (node × hour) - optional
     ev_charging::Union{Array{VariableRef, 2}, Nothing}
@@ -1971,7 +1989,7 @@ mutable struct PowerSystemVariables
     balance_constraints::Union{Dict{Tuple{Int,Int}, Any}, Nothing}
 
     # Sectoral load shedding (sector -> node × hour)
-    loss_of_load_sectoral::Union{Dict{String, Matrix{VariableRef}}, Nothing}
+    loss_of_load_sectoral::Union{Dict{String, Matrix{VariableRef}}, Dict{String, ShedMatrix}, Nothing}
 
     # CO2 budget violation slack (t), one per budget group with a budget
     # (group index => variable; see `co2_budget_groups`)
@@ -2885,7 +2903,7 @@ Input configuration for the Master Problem (capacity expansion planning).
 - `transfer_built::Dict{Tuple{Int,Int},Float64}`: MW each corridor `(i, j)`
   (master buses, either order) gained in earlier years of a myopic run; the
   year's master may add at most `transference_invest_max` minus it
-  (`transfer_invest_room`). Empty in perfect foresight.
+  (`corridor_invest_room`). Empty in perfect foresight.
 - `investment_zones::Vector{Vector{Int}}`: investment zones, each the nodes
   (1-based, of the master's network) whose candidates the master decides
   together, as one site per candidate (`candidate_sites`). A node in no
@@ -3153,7 +3171,7 @@ struct MasterProblemInput
     fuel_price_growth::Dict{String, Float64}
     fuel_price_base_year::Int
     # MW each transmission corridor (bus pair) gained in earlier years of a
-    # myopic run, taken off its transference_invest_max (transfer_invest_room)
+    # myopic run, taken off its transference_invest_max (corridor_invest_room)
     transfer_built::Dict{Tuple{Int,Int}, Float64}
     # Investment zones: sets of nodes whose candidates are decided together
     # (candidate_sites)

@@ -16,7 +16,7 @@ The Master Problem is a **two-stage linear program** [**[24]**](../reference/bib
 
 Existing generators and batteries leave service when their age reaches their configured lifetime. Where life extension is on (the system's `life_extension`, or the unit's own, which overrides it; off by default), the model may keep part of that capacity online with continuous **life-extension** variables, charged every year at a fraction of the investment cost. The other units have no such variable, \(X = 0\) in what follows, and from the year they reach their lifetime the days of the operation hold no variable or row of them: no output, no commitment, no reservoir balance and no state of charge. There are no binary decisions, so the formulation stays a pure LP.
 
-The master works on a node-level network: when the systems are merged for planning, each node becomes one bus and the lines between nodes become synthetic master lines (`master_lines`). The operational dispatch then works on the full bus network.
+The master plans on the dispatch's network: the buses, lines, transformers and converters of the merged systems (`plan_network` in `runner.py`). What a node can build is still decided once per node (§3.1) and shared among its buses. Earlier versions joined the buses of each node into one and the lines between two nodes into one link. The transformers and converters inside a node were lost, so the plan saw congestion that the network does not have, and two grids of different frequency that meet in a node were one.
 
 **Entry point**: `create_master_problem(input; use_representative_days=true)`. With `solver_method: benders` the same problem is solved by Benders decomposition (§11b).
 
@@ -455,13 +455,13 @@ TECH-1 to TECH-3 hold per site, on the node's limit (`cumul_tech_t{k}_n{n}`, `cu
 
 **TECH-5: Reservoirs and converters** do not retire: each has a cap on the sum of its builds (`cumul_res_g*_b*`; `cumul_conv_*`).
 
-**TECH-6: Transmission limit** (`cumul_trans_{i}_{j}`). Lines do not retire, so what a corridor gains over the horizon is at most its room \(\bar{I}^{tr}_{ij}\): the smallest, over its ends \(e\) that take part in the limit (§7.3), of `transference_invest_max` of the end's bus less \(B_{ij}\), what earlier years of a myopic run built on the corridor (`transfer_built`, `corridor_invest_room`):
+**TECH-6: Transmission limit** (`cumul_trans_{i}_{j}`, `cumul_trans_nodes_{m}_{n}`). `transference_invest_max` limits what two nodes gain between them, however many pairs of buses join them (lines at several voltages). Lines do not retire, so what the corridors \(\mathcal{C}_{mn}\) between nodes \(m\) and \(n\) gain over the horizon is at most their room \(\bar{I}^{tr}_{mn}\): the smallest, over the ends \(e\) that take part in the limit (§7.3), of the end's `transference_invest_max`, less \(B_{mn}\), what earlier years of a myopic run built between the two nodes (`transfer_built`, `corridor_invest_room`):
 
 \[
-\sum_{y \in \mathcal{Y}^{inv}} I^{tr}_{y,i,j} \leq \bar{I}^{tr}_{ij} = \min_{e} \max\left(\bar{I}^{tr}_e - B_{ij},\, 0\right) \tag{TECH-6}
+\sum_{y \in \mathcal{Y}^{inv}} \sum_{(i,j) \in \mathcal{C}_{mn}} I^{tr}_{y,i,j} \leq \bar{I}^{tr}_{mn} = \max\left(\min_{e} \bar{I}^{tr}_e - B_{mn},\, 0\right) \tag{TECH-6}
 \]
 
-Each period's variable keeps the same bound. Earlier versions bounded only each period's investment, so a corridor could gain the limit in every year of the horizon.
+Each period's variable keeps the same bound. Two buses of one node joined by transformers have the limit for themselves. Earlier versions bounded only each period's investment, so a corridor could gain the limit in every year of the horizon.
 
 ### 7.2 Budget Constraint (BUD)
 
@@ -499,9 +499,9 @@ The feasible set and the optimum are those of the rows in \$. Written in \$, one
 
 **Julia function**: `corridor_invest_room(input, corridors, i, j)`
 
-Transmission investment exists only on corridors that have a line or transformer between buses \(i\) and \(j\), possibly a candidate line of 0 MW such as a development zone's interconnection. A corridor has one investment variable, \(I^{tr}_{y,i,j}\) with \(i < j\), as a line has one capacity: what is built serves both directions of flow. An end of the corridor takes part in its limit where the corridor already has capacity or where that end's bus allows investment (`transference_invest_max > 0`); a candidate from a development zone takes its limit from the zone's end only. The corridor's room \(\bar{I}^{tr}_{ij}\) is the smallest room of the ends that take part (TECH-6), and the variable is created only where it can be non-zero: a line without room at one of its ends has none. Capacity bought between buses with no line or transformer could not reach the dispatch, so it is not offered. A line of 0 MW base capacity carries flow once capacity is built on it.
+Transmission investment exists only on corridors that have a line or transformer between buses \(i\) and \(j\), possibly a candidate line of 0 MW such as a development zone's interconnection. A corridor has one investment variable, \(I^{tr}_{y,i,j}\) with \(i < j\), as a line has one capacity: what is built serves both directions of flow. An end of the corridor takes part in its limit where the corridor already has capacity or where that end's bus allows investment (`transference_invest_max > 0`); a candidate from a development zone takes its limit from the zone's end only. The corridor's room is that of its two nodes (TECH-6), the smallest limit of the ends that take part, and the variable is created only where it can be non-zero: a line without room at one of its ends has none. Capacity bought between buses with no line or transformer could not reach the dispatch, so it is not offered. A line of 0 MW base capacity carries flow once capacity is built on it.
 
-A corridor that an inter-system link joins has a limit and a cost of its own (`corridor_invest`): \(\bar{I}^{tr}_{ij}\) is the link's `max_investment_MW`, less what earlier years of a myopic run built, and its cost is the link's `investment_cost_per_MW`. The two nodes' `transference_invest_*` do not enter, and the link's values do not reach the nodes' other corridors. See [Inter-System Links](dc-power-flow.md#inter-system-links).
+A corridor that an inter-system link joins has a limit and a cost of its own (`corridor_invest`): \(\bar{I}^{tr}_{mn}\) is the link's `max_investment_MW`, less what earlier years of a myopic run built, and its cost is the link's `investment_cost_per_MW`. The two nodes' `transference_invest_*` do not enter, and the link's values do not reach the nodes' other corridors. See [Inter-System Links](dc-power-flow.md#inter-system-links).
 
 Every bus takes the `transference_invest_max` and `transference_invest_cost` of its node, so two buses of one node joined by a transformer are a corridor too. What is built on a pair joined by transformers only raises their limit, is charged at the buses' `transference_invest_cost` per MW like a line, and reaches the dispatch as `rated_power_mva` of the transformers (1 MVA per MW, split by rating). Leave `transference_invest_max` at 0 on a node whose transformers must keep their rating.
 
@@ -821,7 +821,7 @@ Battery technologies have the same structure (`add_battery_tech_day!`: `bt_pow_c
 The flows follow the DC power flow of the dispatch (Kirchhoff's voltage law DC-2), on the dispatch's network: in every network of more than one bus, the lines of the line data (the links of the adjacency matrix when there is none) and the transformers. Earlier versions built the master's network only with line data, so buses joined by transformers alone were islands in the plan. A candidate corridor of 0 MW that can be built is not fixed to zero flow: it is a link, which carries up to what is built on it and is outside Kirchhoff's voltage law until it exists (see [DC Power Flow](dc-power-flow.md), DC-2).
 
 !!! note "Transmission losses in the Master Problem"
-    The master uses `loss_model` like the dispatch. Each node link carries the capacity and the equivalent reactance and resistance of the bus-level lines and transformers between its two nodes (a transformer with the R and X the dispatch gives it), so the master's flow split and losses follow the grid. Earlier versions counted the lines only, so two nodes joined by a transformer and a line got the line's capacity alone. With the default quadratic losses a line never loses more than its flow does, so surplus renewable energy is curtailed (and counts toward `max_curtailment_ratio`) rather than lost on the lines; the master is then solved several times. See [DC Power Flow -- Transmission Losses](dc-power-flow.md#transmission-losses).
+    The master uses `loss_model` like the dispatch, on the same lines and transformers. With the default quadratic losses a line never loses more than its flow does, so surplus renewable energy is curtailed (and counts toward `max_curtailment_ratio`) rather than lost on the lines; the master is then solved several times. See [DC Power Flow -- Transmission Losses](dc-power-flow.md#transmission-losses).
 
 #### 8.3.5 Renewable Energy of the Day
 
@@ -861,11 +861,11 @@ AC/DC and frequency converters enter the day's bus balances as in the dispatch (
 P^{c,1}_{c,t} + P^{c,2}_{c,t} \leq \bar{P}^{conv}_{c} + \sum_{y' \leq y} I^{conv}_{y',c} \tag{CONV-1}
 \]
 
-The master network has one bus per node, so a converter joins the nodes of its buses (`from_node` and `to_node` when it names no bus). A converter with both ends in one node, such as the one between the AC and the DC bus of an HVDC terminal, joins nothing there and is left out of the master (`master_converter_index`), as the lines and transformers inside a node are; the dispatch keeps it on its buses, and what the master builds on a converter between two nodes reaches the same converter in the dispatch. PyPSA's clustering drops a link whose two buses fall in one cluster by the same rule. Earlier versions kept it, and the node's balance counted only its first end: its second-direction flow injected power that nothing had taken, so the master served load with it for free. A master that solves on buses (a one-node system) keeps every converter between two buses.
+A converter joins its two buses (its two nodes when it names no bus), as in the dispatch: the one between the AC and the DC bus of an HVDC terminal and the one between two grids of different frequency count, also when both ends sit in one node. One with both ends on the same bus joins nothing and is left out (`master_converter_index`). What the master builds on a converter reaches the same converter in the dispatch.
 
 #### 8.3.9 Flow Cost of Inter-System Links
 
-An electrical inter-system link charges `distance_km` × `cost_per_mw_km` per MWh it carries. In a merged run its node link gets that cost as the line's `flow_cost` (several links between the same two nodes share their capacity-weighted mean), and the day's cost includes \(c^{flow}_\ell |f^{day}_{\ell,t}|\) for each line \(\ell\) with a flow cost, with \(|f|\) an auxiliary variable above \(\pm f\). As in the dispatch, each line pays its own cost: other lines and transformers between the same buses pay none.
+An electrical inter-system link charges `distance_km` × `cost_per_mw_km` per MWh it carries. It is the `flow_cost` of the link's line, and the day's cost includes \(c^{flow}_\ell |f^{day}_{\ell,t}|\) for each line \(\ell\) with a flow cost, with \(|f|\) an auxiliary variable above \(\pm f\). As in the dispatch, each line pays its own cost: other lines and transformers between the same buses pay none.
 
 #### 8.3.10 Start-ups (LP)
 
@@ -1119,7 +1119,7 @@ In the run, the retired generators have no capacity in the dispatch from the fir
 ## 10. Multi-System Planning
 
 
-For planning across several interconnected systems (e.g. countries or regions), the runner merges all systems listed in `meta_network.systems` into one system before building the master (`Orchestrator._merge_systems` in `runner.py`). Per-node arrays are padded so that each system's units sit on its own nodes, and the inter-system links (`meta_network.systems_links`) are added to the merged network as transmission lines with an investment cost and limit of their own (§7.3). The merged system is then solved by the single master described above: one set of investment variables, one objective and one discount rate, with the RE targets of §7.5 set per system (`system_node_ranges`). The operational dispatch runs on the merged bus-level network in the same way.
+For planning across several interconnected systems (e.g. countries or regions), the runner merges all systems listed in `meta_network.systems` into one system before building the master (`Orchestrator._merge_systems` in `runner.py`). Per-node arrays are padded so that each system's units sit on its own nodes, and the inter-system links (`meta_network.systems_links`) are added to the merged network as transmission lines with an investment cost and limit of their own (§7.3). The merged system is then solved by the single master described above: one set of investment variables, one objective and one discount rate, with the RE targets of §7.5 set per system (`system_node_ranges`). The operational dispatch runs on the same merged network.
 
 ---
 

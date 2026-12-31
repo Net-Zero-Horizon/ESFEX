@@ -77,7 +77,7 @@ def test_fuel_link_becomes_fuel_routes_not_a_line():
     assert offsets == {"A": 0, "B": 2}
     # Not in the electrical network: no line, no adjacency, no transfer investment
     assert not any(ln.line_id.startswith("link_") for ln in op.transmission_lines_geo)
-    assert {(ln.from_node, ln.to_node) for ln in master.transmission_lines_geo} == {(0, 1)}
+    assert master.transmission_lines_geo == op.transmission_lines_geo
     n = op.nodes.num_nodes
     assert op.nodes.nodes_connections[1 * n + 2] == 0.0
     assert op.nodes.nodes_connections[2 * n + 1] == 0.0

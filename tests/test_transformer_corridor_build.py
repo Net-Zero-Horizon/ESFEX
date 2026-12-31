@@ -30,7 +30,12 @@ from esfex.config.schema import (  # noqa: E402
     TransformerConfig,
     TransmissionLineGeo,
 )
-from esfex.runner import Orchestrator, add_corridor_builds, transformers_by_pair  # noqa: E402
+from esfex.runner import (  # noqa: E402
+    Orchestrator,
+    add_corridor_builds,
+    plan_network,
+    transformers_by_pair,
+)
 
 
 def _trafo(name, from_bus, to_bus, mva, node=0, to_node=None):
@@ -65,17 +70,15 @@ def test_transformer_bus_pairs_are_the_ends_the_models_receive():
     assert transformer_bus_pairs([_trafo("T", 0, 0, 10.0)], [wire], buses) == [(0, 2)]
 
 
-def test_transformers_are_grouped_by_bus_pair_or_by_node_pair():
+def test_transformers_are_grouped_by_bus_pair():
     t01, t10, t22 = _trafo("A", 0, 1, 10.0), _trafo("B", 1, 0, 30.0), _trafo("C", 2, 2, 5.0)
     system = SimpleNamespace(buses=_buses([0, 1, 1]), num_nodes=2, transmission_lines_geo=[], transmission_interfaces=[],
                              transformers=[t01, t10, t22])
     # Either way round is the same pair; one from a bus to itself joins nothing
     assert transformers_by_pair(system) == {(0, 1): [t01, t10]}
-    assert transformers_by_pair(system, by_node=True) == {(0, 1): [t01, t10]}
     inside = SimpleNamespace(buses=_buses([0, 0]), num_nodes=1, transmission_lines_geo=[], transmission_interfaces=[],
                              transformers=[t01])
     assert transformers_by_pair(inside) == {(0, 1): [t01]}
-    assert transformers_by_pair(inside, by_node=True) == {}       # both ends in node 0
 
 
 def test_corridor_build_raises_the_transformers_of_a_pair_without_a_line():
@@ -118,14 +121,15 @@ def test_dispatch_network_gets_the_build_on_a_transformer_of_a_bus_level_master(
 
 
 def test_dispatch_network_gets_the_build_on_a_transformer_between_two_nodes():
-    """A node-level master indexes nodes: with no line between the two nodes,
-    the build goes to the transformer that joins them."""
     operational = _make_system_config(num_nodes=2, buses=_buses([0, 1]))
     operational = operational.model_copy(update={
         "transformers": [_trafo("T1", 0, 1, 10.0, node=0, to_node=1)]})
-    master = operational.model_copy(update={"buses": []})
+    master = plan_network(operational)
     orch = _orchestrator(master, operational, 2)
     orch._apply_transfer_investments({"transfer_investment_0_1": 25.0})
+    # The master keeps the network of the first year
+    assert master.transformers[0].rated_power_mva == 10.0
+    assert set(master.nodes.nodes_connections) == {0.0}
     assert operational.transformers[0].rated_power_mva == pytest.approx(35.0)
     conn = np.array(operational.nodes.nodes_connections).reshape(2, 2)
     assert conn[0, 1] == conn[1, 0] == 25.0

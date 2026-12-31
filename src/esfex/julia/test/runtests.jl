@@ -8946,6 +8946,42 @@ import Clarabel
             @test res.total_investment_by_year[1] ≈ 40.0 * 2.0e-4 rtol = 1e-6
         end
 
+        @testset "the lines between two nodes share the limit" begin
+            # Two nodes joined at two voltages (buses 1-3 and 2-4), each load
+            # bus with 40 MW more than its line and no other way in. Each
+            # pair of buses could gain the 30 MW of the two nodes.
+            bus(k, node) = BusData(k, node, 220.0, 50.0, "AC", k == 1 ? "slack" : "PQ", "mixed", 0.5)
+            lines = [TransmissionLineData("l$i$j", i, j, 10.0, 0.1, 0.0, 0.0, 100.0, 220.0, 1,
+                                          50.0, "AC") for (i, j) in ((1, 3), (2, 4))]
+            joined = zeros(4, 4)
+            for (i, j) in ((1, 3), (2, 4))
+                joined[i, j] = joined[j, i] = 10.0
+            end
+            net = NetworkConfig(2, 4, [bus(1, 1), bus(2, 1), bus(3, 2), bus(4, 2)], [1, 1, 2, 2],
+                joined, zeros(4, 4), 100.0, 0.4, 220.0, 0.6, 1, fill(1.0e-4, 4), fill(30.0, 4),
+                lines, TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            gas = mkgen("Gas", "Non-renewable", "Gas", fill(100.0, 4),
+                        [1.0e-5, 1.0e-5, 1.0e-3, 1.0e-3], ones(H24, 4); nb = 4, H = H24)
+            mk(; kw...) = MasterProblemInput(;
+                years = [2025, 2026], network = net, generators = [gas], batteries = BatteryConfig[],
+                base_demand = repeat(hcat(zeros(H24), fill(100.0, H24)), 2, 1),
+                hours_per_year = [24, 24], target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                representative_days_per_year = 1, min_day_separation = 1,
+                loss_model = "none", verbose = false, kw...)
+            m, v = master1(mk())
+            built(v) = sum(value(x) for inv in values(v.transfer_investment) for x in values(inv))
+            @test built(v) ≈ 30.0 rtol = 1e-6
+            @test constraint_by_name(m, "cumul_trans_nodes_1_2") !== nothing
+            @test constraint_by_name(m, "cumul_trans_1_3") === nothing
+            # What earlier years of a myopic run built at one voltage counts at the other
+            grown = mk(years = [2026], hours_per_year = [24], transfer_built = Dict((4, 2) => 25.0))
+            @test ESFEX.corridor_rooms(grown) == [(1, 3, 5.0), (2, 4, 5.0)]
+            @test built(last(master1(grown))) ≈ 5.0 rtol = 1e-6
+            # Node 1 has no demand: its buses have nothing to shed
+            shed = first(m.ext[:master_days]).ps_vars.load_shed
+            @test all(==(0.0), shed[1:2, :]) && all(x -> x isa VariableRef, shed[3:4, :])
+        end
+
         @testset "a corridor gains at most transference_invest_max over the horizon" begin
             # The load bus wants 40 MW more than its 10 MW line. The limit
             # (30 MW) bounded each year's build, not their sum, so the
@@ -8973,7 +9009,7 @@ import Clarabel
             # A myopic year after earlier years built 25 MW: 5 MW of room left
             m1, v1 = master1(mk(years = [2027], transfer_built = Dict((1, 2) => 25.0)))
             @test value(v1.transfer_investment[1][(1, 2)]) ≈ 5.0 rtol = 1e-6
-            @test ESFEX.transfer_invest_room(mk(transfer_built = Dict((2, 1) => 40.0)), 1, 2) == 0.0
+            @test isempty(ESFEX.corridor_rooms(mk(transfer_built = Dict((2, 1) => 40.0))))
 
             # A corridor has one investment variable, keyed low→high: it
             # had one per direction, held equal by a symmetry row, each with

@@ -67,12 +67,9 @@ def test_a_link_has_its_own_cost_and_limit():
     assert master.model_copy(deep=True).nodes._corridor_invest == {(0, 2): (1.5e6, 80.0, 0)}
 
 
-def test_a_link_of_0_mw_is_a_candidate_of_the_master():
+def test_a_link_of_0_mw_is_a_line_of_the_master():
     master, _, _ = Orchestrator._merge_systems(_config([_link()]))
     assert _lines(master) == {(0, 1, "AC"): 200.0, (0, 2, "AC"): 0.0, (2, 3, "AC"): 200.0}
-    # Not one that cannot grow, whatever its nodes allow
-    master, _, _ = Orchestrator._merge_systems(_config([_link(max_investment_MW=[0.0])]))
-    assert set(_lines(master)) == {(0, 1, "AC"), (2, 3, "AC")}
 
 
 def test_links_between_the_same_nodes_add_up(caplog):
@@ -83,15 +80,14 @@ def test_links_between_the_same_nodes_add_up(caplog):
         master, op, _ = Orchestrator._merge_systems(_config(links))
     assert master.nodes._corridor_invest == {(0, 2): (2e6, 100.0, 0)}
     assert "different investment costs" in caplog.text
-    # The master holds the 400 MW of the dispatch, the DC ones apart
+    # The master holds the 400 MW of the dispatch
     lines = _lines(master)
     assert lines[(0, 2, "AC")] == pytest.approx(300.0)
     assert lines[(0, 2, "DC")] == pytest.approx(100.0)
     assert master.nodes.nodes_connections[2] == 400.0
     dc = next(ln for ln in master.transmission_lines_geo if ln.current_type == "DC")
     assert dc.resistance_pu == pytest.approx(0.01)
-    assert sum(ln.capacity_mw for ln in op.transmission_lines_geo
-               if (ln.from_node, ln.to_node) == (0, 2)) == 400.0
+    assert master.transmission_lines_geo == op.transmission_lines_geo
     # The cost of a link that cannot grow does not count
     assert _link_investment([_link(), _link(max_investment_MW=[0.0], investment_cost_per_MW=[9e6])],
                             {"A": 0, "B": 2}) == {(0, 2): (1.5e6, 80.0, 0)}

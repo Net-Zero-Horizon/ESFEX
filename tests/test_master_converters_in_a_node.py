@@ -1,13 +1,11 @@
-"""A converter with both ends in one node is left out of the master.
+"""The converters inside a node are part of the plan.
 
-The master has one bus per node, so the converter between the AC and the DC
-bus of an HVDC terminal had both ends on that bus. The balance counted only
-its AC side (``if from == i ... elseif to == i``): the inverter injected
-power that no rectifier had taken, and the master served demand with it for
-free. It is now left out, as the lines and transformers inside a node are
-and as PyPSA's clustering drops a link whose buses fall in one cluster; the
-dispatch keeps it on its buses. A converter between two nodes stays, and
-what the master builds on it reaches the dispatch's converter of that index.
+The AC and the DC bus of an HVDC terminal sit in one node, as do the two
+sides of a frequency converter between grids. The master, whose network had
+one bus per node, left those converters out: a node could take from a DC line
+more than its terminal passes, and two grids that met in a node were one. It
+now plans on the dispatch's buses, where only a converter with both ends on
+the same bus joins nothing.
 """
 
 import sys
@@ -64,16 +62,12 @@ def test_converter_ends_are_its_buses_or_its_nodes():
                                           from_node=0, to_node=1)) == (0, 1)
 
 
-def test_the_master_leaves_out_the_converters_inside_a_node():
+def test_a_converter_from_a_bus_to_itself_joins_nothing():
     system = _make_system_config(num_nodes=2, buses=_BUSES)
-    system = system.model_copy(update={"acdc_converters": _converters()})
-    master, operational, _ = Orchestrator._merge_systems(_make_esfex_config(system))
-    # The master's converters join the nodes of their buses
-    assert [(c.from_node, c.to_node, c.from_bus, c.to_bus) for c in master.acdc_converters] == [
-        (0, 0, None, None), (1, 1, None, None), (0, 1, None, None)]
-    assert master_converter_index(master.acdc_converters) == [2]
-    # The dispatch keeps the three on their buses
-    assert master_converter_index(operational.acdc_converters) == [0, 1, 2]
+    system = system.model_copy(update={
+        "acdc_converters": [_conv("itself", 0, 0, 0, 0, 5.0), *_converters()]})
+    for merged in Orchestrator._merge_systems(_make_esfex_config(system))[:2]:
+        assert master_converter_index(merged.acdc_converters) == [1, 2, 3]
     assert master_converter_index([]) == []
 
 
@@ -81,9 +75,7 @@ def test_the_master_leaves_out_the_converters_inside_a_node():
 def test_the_master_serves_demand_through_converters_between_nodes(tmp_path):
     """Gas at node 0, 50 MW of load at node 1, a 10 MW DC line between the
     terminals and a 1 MW converter from node 0 to node 1 that the master may
-    build. The terminal at node 1 used to give the master its load for
-    free: it built nothing and the dispatch shed 39 MW all year. Now the
-    master builds the 39 MW the converter between the nodes lacks, the
+    build, whose power leaves node 1's DC bus by its terminal. The master builds the 39 MW the converter between the nodes lacks, the
     dispatch's converter of the same index gets them and nothing is shed."""
     demand = tmp_path / "demand.csv"
     load = np.zeros((8760, 2))

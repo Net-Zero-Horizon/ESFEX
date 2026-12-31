@@ -23,7 +23,7 @@ A node is a geographic aggregation: it owns one or more buses and holds the dema
 | | Reserve Duration | h | Hours for which the reserve a battery at the node holds by discharging must have stored energy behind it, in the dispatch and in the master. 0: its free power counts whatever it stores. Integer, 0 to 24; default 1. |
 | | Losses | frac | Distribution losses at this node (0.0 to 1.0). A value of 0.03 means 3% of generation is lost in local distribution. |
 | | Trans. Invest Cost | $/MW | Cost per MW of transmission built on a corridor at this node (`transference_invest_cost`): a corridor costs the higher of its two nodes' values. |
-| | Trans. Invest Max | MW | Most MW the master may add over the horizon to a corridor at this node (`transference_invest_max`): a corridor gains at most the smaller of its two nodes' values. 0 = no transmission investment. |
+| | Trans. Invest Max | MW | Most MW the master may add over the horizon to a corridor at this node (`transference_invest_max`): all the lines between two nodes together gain at most the smaller of the two nodes' values. 0 = no transmission investment. |
 | | Trans. Construction Time | years | Years before the transmission built at this node enters service (`transference_lead_time`): a corridor takes the longer of its two nodes' values. |
 | **Demand** | Electric Demand: Load CSV... | path | Hourly demand in MW from a CSV or Excel file (no header row). A single-column file is used as is; with several columns, the column whose position equals the node index is read. The number of hours must match the demand already loaded on the other nodes. |
 | | Forecast | -- | Opens a demand-forecast dialog for this node only, without running the whole Grid Builder. |

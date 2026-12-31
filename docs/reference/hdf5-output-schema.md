@@ -968,7 +968,7 @@ When near-optimal alternative generation is enabled (`master_problem.mga.enabled
 | `cumulative_gen_capacity` | (years, generators, nodes) | float64 | MW | Cumulative capacity per generator (with degradation/retirement) |
 | `re_penetration` | (years,) | float64 | fraction | RE penetration ratio per year |
 
-The technology axes have length 1 (all zeros) when the system has no technologies of that kind. The node axis and `i`, `j` are nodes: a bus-level master's buses are summed onto their node (transmission between two buses of one node is left out).
+The technology axes have length 1 (all zeros) when the system has no technologies of that kind. The node axis and `i`, `j` are nodes: the values of a node's buses are summed (transmission between two buses of one node is left out).
 
 ---
 

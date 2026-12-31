@@ -31,7 +31,7 @@ from esfex.config.schema import (  # noqa: E402
     SystemLinkConfig,
     TemporalConfig,
 )
-from esfex.runner import Orchestrator, _converter_investment_key, _link_flow_costs  # noqa: E402
+from esfex.runner import Orchestrator, _converter_investment_key  # noqa: E402
 
 _TEMPORAL = TemporalConfig(resolution_hours=24, rolling_horizon_hours=720, overlap_hours=0)
 
@@ -74,15 +74,13 @@ def test_myopic_years_see_earlier_converter_builds():
     assert sysc.acdc_converters[0].rated_power_mva == 10.0   # the base is untouched
 
 
-def test_master_converters_join_nodes():
-    # The merged master has one bus per node: a converter's dispatch-network
-    # bus indices would point at the wrong master buses.
+def test_the_master_has_its_own_converters():
+    # On the dispatch's buses, but the dispatch's builds do not reach them
     sysc = _make_system_config(num_nodes=2)
     sysc = sysc.model_copy(update={"acdc_converters": [_conv()]})
     master, op, _ = Orchestrator._merge_systems(_make_esfex_config(sysc))
     m, o = master.acdc_converters[0], op.acdc_converters[0]
-    assert (m.from_bus, m.to_bus, m.from_node, m.to_node) == (None, None, 0, 1)
-    assert (o.from_bus, o.to_bus) == (4, 7)
+    assert m == o and m is not o and (m.from_bus, m.to_bus) == (4, 7)
 
 
 def _link(cost, dist=200.0, cap=100.0, conns=([0, 0],)):
@@ -92,14 +90,6 @@ def _link(cost, dist=200.0, cap=100.0, conns=([0, 0],)):
         existing_capacity_MW=[cap] * n, max_investment_MW=[0.0] * n,
         investment_cost_per_MW=[0.0] * n, loss_factor=[0.0] * n,
         distance_km=[dist] * n, cost_per_mw_km=[cost] * n)
-
-
-def test_link_flow_cost_per_master_corridor():
-    offsets = {"A": 0, "B": 2}
-    costs = _link_flow_costs([_link(0.5)], offsets)
-    assert costs == {(0, 2): {"length_km": 200.0, "cost_per_mw_km": 0.5}}
-    # Links without a cost add nothing
-    assert _link_flow_costs([_link(0.0)], offsets) == {}
 
 
 def test_merged_master_line_carries_the_link_flow_cost():
@@ -192,7 +182,7 @@ def test_co2_budget_drives_the_plan(tmp_path):
 
 def _converter_run(tmp_path, tag, scenarios=None):
     """Two nodes joined by a 10 MW link and an AC/DC converter (10 MW, up to
-    100 MW more at 1000 $/MW); gas at node 0, 50 MW of load at node 1."""
+    100 MW more at 100 000 $/MW, dearer than the link's losses); gas at node 0, 50 MW of load at node 1."""
     demand = tmp_path / "demand.csv"
     load = np.zeros((8760, 2))
     load[:, 1] = 50.0
@@ -205,7 +195,7 @@ def _converter_run(tmp_path, tag, scenarios=None):
         "reserve_static": [0.0, 0.0], "reserve_dynamic": [0.0, 0.0]})
     conv = ACDCConverterConfig(name="c1", from_node=0, to_node=1, rated_power_mva=10.0,
                                efficiency_rectify=1.0, efficiency_invert=1.0,
-                               standby_losses_mw=0.0, invest_cost=1000.0,
+                               standby_losses_mw=0.0, invest_cost=1e5,
                                invest_max_power=100.0)
     sysc = sysc.model_copy(update={
         "demand_path": str(demand), "nodes": nodes, "acdc_converters": [conv],
@@ -232,7 +222,7 @@ def test_master_builds_converter_capacity_the_dispatch_uses(tmp_path):
     # 1e10 $/MW: its annuity (6.5e8 $/MW·yr over 30 years) is dearer than
     # shedding the MW all year (8.76e7 $)
     dear = [StochasticScenarioConfig(name="dear", probability=1.0,
-                                     multipliers={"converter_invest_cost": 1e7})]
+                                     multipliers={"converter_invest_cost": 1e5})]
     built, shed = _converter_run(tmp_path, "dear", dear)
     assert built == pytest.approx(0.0, abs=1e-3)
     assert shed > 0.0

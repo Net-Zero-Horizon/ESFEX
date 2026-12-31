@@ -252,9 +252,9 @@ def test_technology_properties_follow_the_bus_nodes(tmp_path):
     gas_key = next(iter(orch.primary_system.technologies))
     li_key = next(iter(orch.primary_system.battery_technologies))
     units = orch._build_config_from_cumulative({}, {
-        "tech": {1: np.array([0.0, 30.0])},
-        "bat_tech_power": {1: np.array([0.0, 5.0])},
-        "bat_tech_capacity": {1: np.array([0.0, 20.0])}})
+        "tech": {1: np.array([30.0])},
+        "bat_tech_power": {1: np.array([5.0])},
+        "bat_tech_capacity": {1: np.array([20.0])}})
     gas = units[f"inv_{gas_key}"]
     assert gas["rated_power"] == [30.0]
     assert gas["fuel_cost"] == [20.0]
