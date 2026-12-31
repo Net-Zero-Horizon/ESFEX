@@ -49,40 +49,85 @@ def test_the_studio_keeps_the_years_of_a_project(tmp_path):
         assert "target_re_penetration_by_year" not in saved
 
 
-def test_years_and_shares_as_text():
-    from esfex.visualization.panels.system_form import format_year_shares, parse_year_shares
-
-    assert format_year_shares({2050: 1.0, 2030: 0.4}) == "2030: 0.4, 2050: 1"
-    assert parse_year_shares("2030: 0.4, 2050: 1") == {2030: 0.4, 2050: 1.0}
-    assert parse_year_shares(" 2030:.4 ; 2050 : 1.0;") == {2030: 0.4, 2050: 1.0}
-    assert parse_year_shares("  ") == {}
-    for wrong in ("2030", "2030: 40", "2030: -0.1", "30: 0.4", "2030: x", "0.4: 2030"):
-        assert parse_year_shares(wrong) is None
-
-
-def test_system_form_edits_the_years(qapp):
+def _form(by_year=None):
     from esfex.visualization.data.gui_model import GuiModel
     from esfex.visualization.panels.system_form import SystemForm
 
     model = GuiModel()
+    model.global_settings.date_start = "01/01/2025 00:00"
     settings = model.state.settings
+    settings.target_re_penetration = 0.8
+    settings.target_re_penetration_by_year = dict(by_year or {})
     form = SystemForm(model)
     form.load_element()
-    assert form._target_re_years.text() == "" and form._target_re.isEnabled()
-    form._target_re_years.setText("2050: 1, 2030: .4")
-    form._target_re_years.editingFinished.emit()
-    assert settings.target_re_penetration_by_year == {2030: 0.4, 2050: 1.0}
+    return form, settings
+
+
+def _cell(form, row, column):
+    return form._target_re_years._table.cellWidget(row, column)
+
+
+def _type(box, value):
+    box.setValue(value)
+    box.editingFinished.emit()
+
+
+def test_system_form_edits_the_years(qapp):
+    form, settings = _form()
+    table = form._target_re_years._table
+    assert table.isHidden() and form._target_re.isEnabled()
+    # The first row: five years into the run, with the last year's target
+    form._target_re_years._add.click()
+    assert settings.target_re_penetration_by_year == {2030: 0.8}
     # The last-year target is not used now, and shows it
-    assert form._target_re_years.text() == "2030: 0.4, 2050: 1"
-    assert not form._target_re.isEnabled()
-    # What is not years and shares goes back to the last valid text
-    form._target_re_years.setText("2030: 40 %")
-    form._target_re_years.editingFinished.emit()
+    assert not table.isHidden() and not form._target_re.isEnabled()
+    _type(_cell(form, 0, 1), 0.4)
+    form._target_re_years._add.click()
+    assert settings.target_re_penetration_by_year == {2030: 0.4, 2035: 0.4}
+    _type(_cell(form, 1, 0), 2050)
+    _type(_cell(form, 1, 1), 1.0)
     assert settings.target_re_penetration_by_year == {2030: 0.4, 2050: 1.0}
-    assert form._target_re_years.text() == "2030: 0.4, 2050: 1"
-    form._target_re_years.setText("")
-    form._target_re_years.editingFinished.emit()
-    assert settings.target_re_penetration_by_year == {} and form._target_re.isEnabled()
+    _cell(form, 0, 2).click()
+    assert settings.target_re_penetration_by_year == {2050: 1.0}
+    assert _cell(form, 0, 0).value() == 2050
+    _cell(form, 0, 2).click()
+    assert settings.target_re_penetration_by_year == {}
+    assert table.isHidden() and form._target_re.isEnabled()
+
+
+def test_a_year_is_in_the_table_once_and_a_share_is_a_fraction(qapp):
+    form, settings = _form({2050: 1.0, 2030: 0.4})
+    assert [_cell(form, r, 0).value() for r in (0, 1)] == [2030, 2050]
+    _type(_cell(form, 0, 0), 2050)
+    assert _cell(form, 0, 0).value() == 2030
+    assert settings.target_re_penetration_by_year == {2030: 0.4, 2050: 1.0}
+    _type(_cell(form, 0, 1), 40)
+    assert settings.target_re_penetration_by_year == {2030: 1.0, 2050: 1.0}
+
+
+def test_other_edits_of_the_form_keep_the_targets(qapp):
+    """A share with more digits than its box shows is not rounded."""
+    by_year = {2030: 0.123456, 2050: 2 / 3}
+    form, settings = _form(by_year)
+    form._discount_rate.setValue(0.07)
+    form._discount_rate.editingFinished.emit()
+    assert settings.discount_rate == 0.07
+    assert settings.target_re_penetration_by_year == by_year
+    _type(_cell(form, 0, 1), 0.2)
+    assert settings.target_re_penetration_by_year == {2030: 0.2, 2050: 2 / 3}
+
+
+def test_showing_another_system_is_not_an_edit(qapp):
+    form, settings = _form({2030: 0.4, 2050: 1.0})
+    form.show()
+    qapp.processEvents()
+    _cell(form, 0, 0).setFocus()
+    _cell(form, 0, 0).setValue(2040)            # typed, not finished
+    form._target_re_years.set_values({2035: 0.5})
+    qapp.processEvents()
+    assert form._target_re_years.values() == {2035: 0.5}
+    assert settings.target_re_penetration_by_year == {2030: 0.4, 2050: 1.0}
+    form.close()
 
 
 @pytest.mark.julia

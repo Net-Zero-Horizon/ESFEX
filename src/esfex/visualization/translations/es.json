@@ -826,6 +826,11 @@
     "opt_normal": "Normal",
     "opt_high": "Alto"
   },
+  "year_share_table": {
+    "year": "Año",
+    "share": "Meta (frac)",
+    "taken": "{year} ya está en la tabla"
+  },
   "system_form": {
     "tab_general": "General",
     "tab_cost_limits": "Límites de Costo",
@@ -869,9 +874,9 @@
     "npv_retirement_tip": "Retira los generadores y baterías existentes cuyo VPN en el plan del problema maestro queda por debajo del umbral, y vuelve a resolver el maestro (corridas de desarrollo)",
     "npv_max_iterations": "Iteraciones Máx. Retiro por VPN:",
     "npv_threshold": "Umbral de Retiro por VPN ($):",
-    "target_re": "Penetración RE Objetivo (frac):",
-    "target_re_years": "Metas por Año (año: frac):",
-    "target_re_years_tip": "Fracción renovable exigida en cada año indicado, por ejemplo 2030: 0.4, 2050: 1. Si hay algún año aquí, no se usa el campo de arriba. Los demás años no tienen meta; un plan miope sigue la recta entre los años indicados.",
+    "target_re": "Meta RE del Último Año (frac):",
+    "target_re_years": "Metas por Año:",
+    "target_re_years_tip": "Fracción renovable exigida en cada año de la tabla. Si hay algún año aquí, no se usa el campo de arriba. Los demás años no tienen meta; un plan miope sigue la recta entre los años de la tabla.",
     "min_increment": "Incremento Anual Mín. (frac):",
     "max_increment": "Incremento Anual Máx. (frac):",
     "inertia_limit_thr": "Inercia Mínima del Sistema (MW·s):",

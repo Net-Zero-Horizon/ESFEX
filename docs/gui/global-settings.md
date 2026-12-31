@@ -200,8 +200,8 @@ Click a **system name** in the Element Tree. Each system has independent paramet
 | NPV-based Retirement | Off | After the master solve, retire for the whole horizon the existing generators and batteries whose NPV in the plan is below the threshold, and solve the master again (`npv_retirement`; development runs, every master mode). See [Capacity Expansion §9](../formulation/capacity-expansion.md#9-npv-based-iterative-retirement) |
 | NPV Retirement Max Iterations | 5 | Most rounds of retirements, each followed by a master re-solve (`npv_retirement_max_iterations`) |
 | NPV Retirement Threshold ($) | 0 | A unit whose NPV is below this is retired (`npv_retirement_threshold`) |
-| Target RE Penetration (frac) | 1.0 | Renewable energy share asked for in the last planned year. Shortfalls are penalized with the FRE Penetration Loss penalty. Not used, and greyed out, when the next field has any year |
-| Targets by Year (year: frac) | empty | Share asked for in each named year, for example `2030: 0.4, 2050: 1` (`target_re_penetration_by_year`). A text that is not years with shares from 0 to 1 goes back to the last valid one |
+| Last Year's RE Target (frac) | 1.0 | Renewable energy share asked for in the last planned year. Shortfalls are penalized with the FRE Penetration Loss penalty. Not used, and greyed out, when the table below it has any year (`target_re_penetration`) |
+| Targets by Year | empty | Table of calendar years with the share asked for in each (`target_re_penetration_by_year`). **Add** makes a row five years after the last one, with its share; **×** takes a row away. A year is in the table once and a share is from 0 to 1 |
 | Min Annual Increment (frac) | 0.01 | Minimum yearly increase in RE share |
 | Max Annual Increment (frac) | 0.10 | Maximum yearly increase in RE share |
 | Loss Demand Threshold (frac) | 0.05 | Acceptable unserved energy ratio |
