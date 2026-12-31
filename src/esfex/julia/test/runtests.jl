@@ -318,7 +318,7 @@ import Clarabel
         # solver does not take natively is refused when it is added instead
         # of being reformulated without notice, and the model reaches the
         # solver in one piece (the row-by-row copy of the bridge layer took
-        # 32 s for a week of Cuba with JuMP 1.30 / MOI 1.51)
+        # 32 s for a week of one case with JuMP 1.30 / MOI 1.51)
         @test !ESFEX.needs_bridges("highs")
         @test !ESFEX.needs_bridges("HiGHS", "dcopf_ac_verify")
         @test !ESFEX.needs_bridges("glpk", "dcopf")
@@ -1808,7 +1808,7 @@ import Clarabel
         @testset "master: RE increment bounds stop at 100 %" begin
             # The minimum increment chained the credited share (at most 1)
             # from the anchor: an anchor above 1 - min_inc (a myopic year
-            # anchored at last year's achieved share of 107 %, Cuba), or a
+            # anchored at last year's achieved share of 107 %), or a
             # long chain, made the master infeasible in presolve. The floor
             # is now a priced target: E + slack ≥ floor × D.
             H = 48
@@ -1908,8 +1908,8 @@ import Clarabel
             # Cheap PV against 100 $/MWh gas, initial share 5 %, at most
             # +10 points a year. The increments bounded only the credited
             # share (≤ renewable energy + shortfall), never the renewable
-            # energy itself: the master went 5 % → 100 % in year 1 (Cuba:
-            # 5 % → 89 %).
+            # energy itself: the master went 5 % → 100 % in year 1 (in one
+            # case 5 % → 89 %).
             years = [2025, 2026, 2027]
             Hy = length(years) * 8760
             bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
@@ -2031,7 +2031,7 @@ import Clarabel
             # curtailment limit 5 %): the excess is curtailed beyond the
             # limit (it does not count toward the share) and pays
             # curtailment_cost, not the cap slack at VOLL (round 24: 8.8 G$
-            # a year in the Cuba myopic run). No PV is built; the share
+            # a year in one myopic run). No PV is built; the share
             # follows the cap.
             xinp = g20(existing_pv = 30.0)
             xm, xv, xres = solve_g20(xinp)
@@ -2505,7 +2505,7 @@ import Clarabel
         @testset "master: conditioning and capacity noise (round 36)" begin
             # The RE ratio was defined by a row `demand × ratio == energy`:
             # the year's demand (MWh) as a coefficient next to the day
-            # weights. Cuba: 2.2e7, the widest range of every master.
+            # weights. In one case 2.2e7, the widest range of every master.
             years = [2025, 2026]
             Hy = length(years) * 8760
             bus = BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0)
@@ -2576,7 +2576,7 @@ import Clarabel
         end
 
         @testset "master: one more solve after NUMERICAL_ERROR (round 36)" begin
-            # Cuba myopic TSAM 2027: Gurobi's barrier ended NUMERICAL_ERROR
+            # A myopic TSAM year: Gurobi's barrier ended NUMERICAL_ERROR
             # and the run stopped. The master is solved once more with the
             # solver's retry parameters, which are set back afterwards.
             MOIU = ESFEX.MOI.Utilities
@@ -2608,9 +2608,9 @@ import Clarabel
             @test during[] == 1
             @test ESFEX.JuMP.get_attribute(m, "P") == 0
             # HiGHS's "no progress": OTHER_ERROR with its last iterate as a
-            # feasible point (Cuba 2027 master: 1.5 % above the optimum) is
+            # feasible point (one master: 1.5 % above the optimum) is
             # retried too, and so is one whose last iterate is infeasible
-            # (a Cuba dispatch window, which left its year without dispatch)
+            # (a dispatch window, which left its year without dispatch)
             noprog(mk) = MOIU.mock_optimize!(mk, ESFEX.MOI.OTHER_ERROR,
                                              (ESFEX.MOI.FEASIBLE_POINT, [1.0]))
             during[] = nothing
@@ -2655,7 +2655,7 @@ import Clarabel
             @test ESFEX.dispatch_retry_params(h) == ESFEX.DISPATCH_RETRY_PARAMS["HiGHS"]
             @test ESFEX.numerical_retry_params(h) == ESFEX.NUMERICAL_RETRY_PARAMS["HiGHS"]
             # The retry starts cold: the basis HiPO leaves when it stops
-            # short made the dual simplex skip presolve (Cuba dispatch
+            # short made the dual simplex skip presolve (dispatch
             # windows: 90-565 s against 5-12 s)
             y = ESFEX.JuMP.@variable(h, 0 <= y <= 2)
             ESFEX.JuMP.@constraint(h, y >= 1)
@@ -2756,7 +2756,7 @@ import Clarabel
             # Year 1 peaks on day 10, year 2 on day 200. Each year picked its
             # own peak days, so the weather sample, and the share existing
             # renewables give, changed from year to year without any
-            # capacity change (Cuba myopic: 49 → 59 → 54 → 67 %). The days
+            # capacity change (a myopic run: 49 → 59 → 54 → 67 %). The days
             # now come from the horizon-mean demand: day 200 in both years,
             # each with its own demand.
             H2 = 2 * 8760
@@ -2801,7 +2801,7 @@ import Clarabel
             # days. The peak-based choice (peak day + highest peak of each
             # segment) gave the master, which weighs each day as 365/n days,
             # a year with far more demand, sun and wind than the real one
-            # (Cuba: PV ×1.14, wind ×1.45, demand ×1.06).
+            # (in one case PV ×1.14, wind ×1.45, demand ×1.06).
             a = [((d * 97) % 365) / 364 for d in 0:364]
             shape = [1.0 + 0.2 * sin(2π * (h - 8) / 24) for h in 0:23]
             sun = [max(sin(π * (h - 6) / 12), 0.0) for h in 0:23]
@@ -4301,7 +4301,7 @@ import Clarabel
         end
 
         @testset "line losses: a stalled solve is retried, or the one before kept" begin
-            # Cuba myopic 2037: a barrier stalled (Gurobi's SUBOPTIMAL =
+            # In a myopic run a barrier stalled (Gurobi's SUBOPTIMAL =
             # LOCALLY_SOLVED) on a model that differed from the optimal one
             # before it by 50 loss coefficients (round 37); the dispatch took
             # such a point as it was (round 39). A mock that solves with HiGHS
@@ -4876,7 +4876,7 @@ import Clarabel
             end
             model, vars, res = run("unit_commitment")
             # PV has no status / start-up variables (its start-ups were free
-            # and arbitrary: 25,200 for the Cuban PV fleet in 720 h)
+            # and arbitrary: 25,200 for a PV fleet in 720 h)
             @test count(v -> startswith(name(v), "gen_startup"), all_variables(model)) == 2H
             @test count(v -> startswith(name(v), "gen_status"), all_variables(model)) == 2H
             @test all(iszero, res.gen_status[1, 1, :]) && all(iszero, res.gen_startup[1, 1, :])
@@ -4904,8 +4904,8 @@ import Clarabel
             # full: it never has the water for its 50 % minimum (20 MW). As a
             # committed unit it could only stay off and spill its 20 MWh
             # (a status that costs nothing was also a tie the branch and
-            # bound did not close: 590 s instead of 6 s for the Dominican
-            # Republic). It has no status: it generates what its water
+            # bound did not close: 590 s instead of 6 s in one
+            # case). It has no status: it generates what its water
             # gives and holds reserve as a unit that is online.
             @test !ESFEX.is_committed(ESFEX.with_fields(
                 mkgen("U", "Renewable", "Water", [10.0], [0.0], ones(1, 1); nb = 1, H = 1);
@@ -6185,7 +6185,7 @@ import Clarabel
 
         @testset "SCOPF adds only the contingency limits in use" begin
             # Every line-outage limit was a row of the model: 2 L (L - 1) per
-            # step, 3.4 million in a window of Cuba. The solve now adds those
+            # step, 3.4 million in a window of one case. The solve now adds those
             # its solution passes; it must be the model with all of them.
             H = 3
             nb = 4
@@ -6811,7 +6811,7 @@ import Clarabel
         @testset "primary energy: each window brings the tanks back to their initial level" begin
             # Fuel left at a window's end was worth its price, so buying it to
             # store it cost nothing and the solver chose what was bought: on the
-            # same Cuba case Gurobi bought 65,589 t of a fuel no unit burnt and
+            # same case Gurobi bought 65,589 t of a fuel no unit burnt and
             # HiGHS none. `Gas` has 20 a day of non-electric use, 30 a day of
             # supply and a tank of 100, half full; `Idle` and `Free` have a
             # source and a tank but no use.
@@ -11304,7 +11304,7 @@ import Clarabel
         end
 
         @testset "Benders: day subproblems, shares of the annual rows, battery floor (B25)" begin
-            # Cuba (25 years, 5 days, 136 buses): θ stayed 0 and the gap at
+            # A case of 25 years, 5 days and 136 buses: θ stayed 0 and the gap at
             # 99.9 %. The master moved batteries it had paid for to buses
             # where a degenerate dual valued power alone at VOLL, and each
             # plan was the vertex of the cuts that promised the most. Two
@@ -11742,7 +11742,7 @@ import Clarabel
         end
 
         @testset "Benders: plans above the curtailment limit (S29)" begin
-            # Cuba's 25-year run held its upper bound from iteration 10 to
+            # A 25-year run held its upper bound from iteration 10 to
             # 50: a year above its curtailment limit gave a feasibility cut
             # and no bound. Four one-day years, load growing at bus 1, the
             # wind cheaper at bus 2 behind a 30 MW line: the copper-plate
@@ -11791,7 +11791,7 @@ import Clarabel
             @test br.curtailment_excess_mwh == 0.0
 
             # The best plan is recovered when a later cut cuts it off by more
-            # than the solver's tolerance (Cuba aborted there)
+            # than the solver's tolerance (a run aborted there)
             m = ESFEX.JuMP.Model(ESFEX.HiGHS.Optimizer)
             ESFEX.JuMP.set_silent(m)
             ESFEX.JuMP.@variable(m, 0 <= x <= 10)
@@ -11833,7 +11833,7 @@ import Clarabel
         end
 
         @testset "Curtailment limit: annual, per system, with a tolerance (C28)" begin
-            # The limit held every representative day: Cuba's Benders run
+            # The limit held every representative day: a Benders run
             # flagged a year curtailing 226.7 GWh against a 580.8 GWh limit
             # because one of its five days curtailed more than 5 %. It is
             # annual now. Two days, 50 then 100 MW of load, 60 MW of
@@ -12002,7 +12002,7 @@ import Clarabel
             # The master, Benders and the dispatch target measured the RE
             # share on demand (renewable energy used / demand): load not
             # served counted against it, and storage losses let it pass
-            # 100 % while fossil units ran (Cuba 102–105 %). It is renewable
+            # 100 % while fossil units ran (102–105 % in one case). It is renewable
             # over total generation now: 100 % only without fossil
             # generation. 40 MW of PV against 100 MW of load; when shedding
             # is cheaper than gas only the PV runs.
@@ -12050,9 +12050,9 @@ import Clarabel
         end
 
         @testset "master: scheduled outages on the representative days (R27)" begin
-            # Cuba 2025: pv_2025 (729 MW) is out until each park is
+            # In one case a solar fleet of 729 MW is out until each park is
             # commissioned (full-year potential 1.18 TWh, 0.58 TWh with the
-            # outages) and ps_suheyla from hour 5112. The dispatch folds the
+            # outages) and another unit from hour 5112. The dispatch folds the
             # outage_schedule into availability; the master ignored it, so
             # it counted 1.18 TWh (RE 15.0 % against the dispatch's 12.1 %).
             H = 8760
@@ -12463,7 +12463,7 @@ import Clarabel
 
             # MGA: an alternative's objective weighs each build by 1 / its
             # limit, so its coefficients are far below 1 and its value a few
-            # units, beside costs in $ (on the Cuba master HiGHS's interior
+            # units, beside costs in $ (on one master HiGHS's interior
             # points stopped with "no progress" 2 % short of the first
             # alternative's optimum). The solver gets it in the dollars of
             # the cost slack: times the slack over the largest value the

@@ -83,9 +83,9 @@ def is_feature_complete(f: "GridFeature") -> bool:
 # (e.g. 490–810 mm² Al/St, 2–4 sub-conductors per phase), NOT the modest
 # Al/St 240/40 the earlier table assumed. A single 240 mm² 2-bundle rates a
 # 500 kV circuit at ~1.8 GW, roughly half of what an actual 500 kV circuit
-# carries (~3–3.5 GW); on a load-heavy grid (e.g. Tokyo, ~35 GW into a mesh
+# carries (~3–3.5 GW); on a load-heavy grid (e.g. ~35 GW into a mesh
 # whose min-cut was thereby ~2× under-rated) this alone forced massive spurious
-# load shed, while low-load grids (Cuba) never noticed. i_nom is the per-circuit
+# load shed, while low-load grids never noticed. i_nom is the per-circuit
 # thermal ampacity; capacity scales with num_circuits.
 #   (V_nom_kV, r_ohm/km, x_ohm/km, c_nF/km, i_nom_kA per circuit)
 _STD_LINE_TYPES: list[tuple[float, float, float, float, float]] = [
@@ -162,7 +162,7 @@ def estimate_dc_line_capacity_mw(
     DC line (``_set_lines_s_nom_from_linetypes``: ``i_nom × v_nom ×
     num_parallel``, with no factor of √3), with the current of the only DC
     line type it uses. The estimate of an AC line of the same voltage gave
-    Japan's four links 10,288 MW for the 3,200 MW they are built for; this
+    four links 10,288 MW for the 3,200 MW they are built for; this
     one gives 3,522 MW.
     """
     v = float(voltage_kv or 0.0)
@@ -366,7 +366,7 @@ _GEN_DEFAULTS_BY_FUEL: dict[str, dict] = {
         "life_time_yr": 25, "degradation_rate": 0.010,
     },
     # Steam-cycle plants burning HFO / heavy fuel oil (large central
-    # stations like Cuba's Termoeléctricas). Closer to coal behaviour
+    # steam stations). Closer to coal behaviour
     # than to diesel engines: long start-up, high min, slow ramps.
     "fuel_oil": {
         "eff_at_rated": 0.34, "eff_at_min": 0.28,
@@ -628,7 +628,7 @@ def apply_realistic_generator_defaults(
 
         # NOTE: min_power on the schema / Julia model is a *fraction* of
         # rated, not MW absolute. Storing MW here caused 70% UC-mode load
-        # shed on cuba.yaml because Julia re-multiplies by rated and gets
+        # shed because Julia re-multiplies by rated and gets
         # an impossible floor.
         target_min_frac = d.get("min_power_frac", 0.0)
         target_ru = d.get("ramp_up_frac", 0.0)
@@ -923,10 +923,10 @@ def delivery_buses(state, buses: list, sets=None, served: bool = False) -> list:
     (:func:`bus_delivery_points`), and the buses they name take the demand.
     Without them (a project saved before they named the bus) the node counts
     as one substation: a 230 kV line that only crosses it leaves a bus
-    without load (finding 23 of the Caribbean case: Puerto Rico had up to
-    62 % of a node's demand on such a bus), and so does a distribution line
-    that ends in it, one feeder and not the node's supply (Caguas, Puerto
-    Rico, had its 127 MW peak on a 13.2 kV bus fed by two 9 MW lines, beside
+    without load (in one case up to
+    62 % of a node's demand was on such a bus), and so does a distribution line
+    that ends in it, one feeder and not the node's supply (one
+    node had its 127 MW peak on a 13.2 kV bus fed by two 9 MW lines, beside
     its 38 kV bus behind a 900 MVA 115/38 kV transformer).
 
     With *served*, as the demand step asks, a bus of a fragment of the
@@ -1045,9 +1045,8 @@ def repair_bus_roles_and_demand(state) -> dict[str, int]:
     The role follows (``BusConfig``): ``load`` for a bus that takes demand,
     ``mixed`` for one that takes demand and hosts a generator, a battery or
     an electrolyzer, ``connection`` for a bus without demand, be it a
-    junction, a transmission yard or a plant's bus (finding 28 of the
-    Caribbean case: Jamaica's 138 kV buses of Old Harbour and Parnassus,
-    set to ``connection`` with their plants on them, were saved as
+    junction, a transmission yard or a plant's bus (138 kV
+    buses set to ``connection`` with their plants on them were saved as
     ``mixed``).
 
     A role the user picked in the bus form (``role_user_set``) stays, and a

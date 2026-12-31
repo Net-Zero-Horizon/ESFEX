@@ -248,8 +248,8 @@ class TestSplitAmongBuses:
 
 
 class TestReducedNodeDeliversAtEveryLevel:
-    """Finding 18 of the Japan-Korea case: a reduced node counted as one
-    substation and put all its demand on its lowest level. Node 68 of Japan
+    """A reduced node counted as one
+    substation and put all its demand on its lowest level. One node
     had 2,124 MW on a 22 kV bus behind 500 MVA of transformers."""
 
     # One place beside each substation: 21.0 (220/110), 21.2 (220/110),

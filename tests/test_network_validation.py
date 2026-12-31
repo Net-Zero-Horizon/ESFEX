@@ -165,20 +165,20 @@ def test_name_match_needs_proximity():
 
 
 def test_per_node_instances_of_a_key_are_not_duplicates():
-    """Cuba-like: a generator key has one instance per node (``gas_n1`` …),
+    """A generator key has one instance per node (``gas_n1`` …),
     all carrying the key's name; other keys of the same fuel share their bus."""
     buses = {f"b{i}": _bus(f"b{i}", 20.0 + 0.05 * i, -80.0, node=i)
              for i in range(4)}
     gens = {}
     for i in range(4):
-        gens[f"gas_n{i}"] = _gen(f"gas_n{i}", "Antonio Maceo Thermoelectric Power Plant",
+        gens[f"gas_n{i}"] = _gen(f"gas_n{i}", "North Thermoelectric Power Plant",
                                  "Gas", f"b{i}", 100, key="gas", node=i)
         gens[f"fuel_oil_n{i}"] = _gen(f"fuel_oil_n{i}", "Generator node/9211309678",
                                       "Fuel_oil", f"b{i}", 100, key="fuel_oil", node=i)
         gens[f"fuel_oil_1_n{i}"] = _gen(f"fuel_oil_1_n{i}", "Generator node/9211309686",
                                         "Fuel_oil", f"b{i}", 300, key="fuel_oil_1", node=i)
     # A single-node key next to the aggregate one, and unnamed turbines.
-    gens["gas_4_n1"] = _gen("gas_4_n1", "Boca de Jaruco", "Gas", "b1", 238,
+    gens["gas_4_n1"] = _gen("gas_4_n1", "East Turbine", "Gas", "b1", 238,
                             key="gas_4", node=1)
     for k in range(3):
         gens[f"wind_{k}_n2"] = _gen(f"wind_{k}_n2", f"Generator node/62252719{k}",

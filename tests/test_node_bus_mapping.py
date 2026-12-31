@@ -1,6 +1,6 @@
 """Node↔bus array mapping and result-array orientation.
 
-Regression guards for two bugs that together made a correct Japan network shed
+Regression guards for two bugs that together made a correct network shed
 34 % of its load and rendered the Result Viewer nonsensical:
 
 1. The bus/node mapping was applied only when ``num_buses > num_nodes``. A
@@ -288,8 +288,8 @@ def test_pruning_keeps_branch_node_indices_consistent():
     ``from_node``/``to_node`` on a line are deprecated mirrors of its buses.
     They do not follow an index shift, and the serializer builds the node
     adjacency matrix — the topology the whole model rests on — from them.
-    After the Grid Builder pruned 7 bus-less nodes, 614 of Japan's 673 lines
-    pointed at the wrong node pair (a 16 km line joining Fukuoka to Hokkaido).
+    After the Grid Builder pruned 7 bus-less nodes, 614 of one case's 673 lines
+    pointed at the wrong node pair (a 16 km line joining the two ends of the country).
     """
     pytest.importorskip("PySide6")
     from esfex.visualization.data.gui_model import (
@@ -367,7 +367,7 @@ def _reduction_fixture():
 def test_reduction_preserves_a_back_to_back_converter():
     """A back-to-back converter has both ends in the same node by
     construction (~33 m apart). Collapsing the node to one bus turned it into
-    a self-loop and deleted it — with it went Japan's 50/60 Hz boundary, so
+    a self-loop and deleted it — with it went the 50/60 Hz boundary, so
     the DC-OPF could move unlimited power across an interface that is really
     a few back-to-back stations."""
     pytest.importorskip("PySide6")

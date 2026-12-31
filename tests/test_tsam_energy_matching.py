@@ -1,7 +1,7 @@
 """TSAM periods carry the year's renewable energy.
 
 The TSAM periods (k-medoids, weighted by cluster size) misrepresented the
-year: on Cuba with 12 periods, PV +8 % and wind −13 % (logged by the runner's
+year: in one case with 12 periods, PV +8 % and wind −13 % (logged by the runner's
 ratio check), so the master planned on a sunnier, calmer year than the
 dispatch then ran. After the periods (and the critical days) are fixed, each
 renewable availability profile the master reads is now rescaled on the

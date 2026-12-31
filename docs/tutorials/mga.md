@@ -222,9 +222,9 @@ See the [MGAAdapter API reference](../api/bridge-adapters.md#mgaadapter) for the
 
 ---
 
-## Case Study: Cuba SPORES Sweep
+## Example: a SPORES Sweep
 
-The table below keeps the alternatives of a SPORES run on the Cuba multi-system test case (two systems, 10 nodes, 25-year horizon, 5% cost slack) whose objectives ESFEX still has. That run also solved alternatives 2–9 with objectives ESFEX no longer has or has changed since (the HSJ objective of alternatives 2–4 is now the one of DeCarolis); their rows are left out. The run predates `capacity_scores`, so none of its alternatives are in the table. The cost-optimal seed is `Alt 0`.
+The table below keeps the alternatives of a SPORES run on a multi-system test case (two systems, 10 nodes, 25-year horizon, 5% cost slack) whose objectives ESFEX still has. That run also solved alternatives 2–9 with objectives ESFEX no longer has or has changed since (the HSJ objective of alternatives 2–4 is now the one of DeCarolis); their rows are left out. The run predates `capacity_scores`, so none of its alternatives are in the table. The cost-optimal seed is `Alt 0`.
 
 | Alt | Objective | Cost (B USD) | +% vs opt | Total build (GW) | Where the slack went |
 |:---:|-----------|----------:|----------:|----------------:|----------------------|

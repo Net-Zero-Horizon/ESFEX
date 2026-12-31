@@ -325,7 +325,7 @@ class ResultsPanel(QWidget):
         self._map_widget = map_widget
         self._output_dir: Optional[Path] = None
         self._h5_files: dict[str, Path] = {}
-        # HDF5 base prefix per system: e.g. "systems/Cuba" or "" for legacy
+        # HDF5 base prefix per system: e.g. "systems/Mainland" or "" for legacy
         self._base_prefix: dict[str, str] = {}
         self._mga_h5_path: Optional[Path] = None
         self._node_coords: list[tuple[float, float]] = []
@@ -1413,9 +1413,9 @@ class ResultsPanel(QWidget):
         """Extract fuel/technology label from a dataset name.
 
         Handles patterns like:
-          "Cuba - Agg. Fuel_oil (Artemisa)" → "Fuel Oil"
+          "Mainland - Agg. Fuel_oil (North)" → "Fuel Oil"
           "Investment Solar PV ~87MW" → "Solar"
-          "IslaJuventud/Solar (La Fe)" → "Solar"
+          "Island/Solar (South)" → "Solar"
         """
         import re
         from esfex.visualization.theme import get_generation_colors
@@ -1916,7 +1916,7 @@ class ResultsPanel(QWidget):
         # Real transmission topology — only node pairs joined by an actual
         # line should ever get a flow arrow. The solver's power_flow
         # matrix can carry spurious off-diagonal values (e.g. the
-        # isolated IslaJuventud node shows non-zero "outflow" rows), so
+        # isolated node of an island shows non-zero "outflow" rows), so
         # without this gate the map invents lines to unconnected nodes.
         conn = self._load_node_connections(root, base_prefix, n)
 

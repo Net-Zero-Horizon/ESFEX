@@ -3,8 +3,8 @@ of each alternative's builds (Sasse and Trutnevyte 2019).
 
 The SPORES objectives that maximised a distance from the cost-optimal plan
 (an unbounded LP) and minimised the largest share of a technology or node
-(min-max objectives no MGA work uses, which HiGHS did not solve on the
-Cuba master) are gone.
+(min-max objectives no MGA work uses, which HiGHS did not solve on
+one master) are gone.
 """
 
 import math

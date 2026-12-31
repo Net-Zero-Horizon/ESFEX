@@ -831,7 +831,7 @@ class MainWindow(QMainWindow):
         tab_row.addWidget(self._breadcrumb_label)
         tab_row.addStretch()
 
-        # System summary: e.g. "Cuba — 12 Nodes · 24 Buses · …"
+        # System summary: e.g. "Mainland — 12 Nodes · 24 Buses · …"
         self._system_summary_label = QLabel()
         self._apply_system_summary_theme()
         tab_row.addWidget(self._system_summary_label)
@@ -4205,7 +4205,7 @@ class MainWindow(QMainWindow):
 
     def _on_element_selected(self, element_type: str, element_id: str):
         # If the element belongs to another system (prefixed ID like
-        # "Cuba/54"), switch to that system quietly — update the model
+        # "Mainland/54"), switch to that system quietly — update the model
         # state and tree but do NOT rebuild the map or zoom.
         if "/" in element_id:
             sys_name, raw_id = element_id.rsplit("/", 1)

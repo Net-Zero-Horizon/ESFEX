@@ -449,8 +449,8 @@ every variable of it there is 0 at the optimum. Of the nodes it reaches, it
 `holds` some only with a tank or a carried-over level (`initial_storage_level`
 is a share of the configured tank: without one it is no level), and it is
 `use`d only by a unit or a non-electric demand there: a
-node that only passes the fuel on needs neither a level nor a shortfall. On
-Cuba (136 nodes, 5 fuels) most pairs of fuel and node are such. Hydrogen
+node that only passes the fuel on needs neither a level nor a shortfall. In
+a case of 136 nodes and 5 fuels most pairs of fuel and node are such. Hydrogen
 keeps every role at every node: the electrolyzers' output fills its tank at
 their node.
 """

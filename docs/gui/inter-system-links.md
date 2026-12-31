@@ -155,9 +155,9 @@ Links are drawn as purple (`#8e44ad`) lines, 3 px wide by default, following the
 
 ## Workflow Example: Connecting Two Island Systems
 
-1. Create two systems, "Cuba" and "Jamaica", and add their buses (see [Map Editor](map-editor.md)).
+1. Create two systems, "Mainland" and "Island", and add their buses (see [Map Editor](map-editor.md)).
 2. Select **Line** in the toolbar.
-3. Click a coastal bus in Cuba, click waypoints along the cable route, then click a bus in Jamaica.
+3. Click a coastal bus in Mainland, click waypoints along the cable route, then click a bus in Island.
 4. In the link form, set Capacity = 0 MW (no existing interconnection).
 5. Set Investment cost = 2,000,000 $/MW and Max investment = 500 MW.
 6. Check the computed Length and the per-unit reactance.

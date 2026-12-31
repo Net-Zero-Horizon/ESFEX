@@ -120,7 +120,7 @@ def audit_gui_state(state: "GuiSystemState") -> TopologyAuditReport:
     #   (a) at least one endpoint points to non-bus equipment, AND
     #   (b) capacity_mw is zero.
     # A real bus↔transformer line (like the bus_27 → trafo_1
-    # connection on Isla de la Juventud) has capacity > 0 and IS
+    # connection of a small island grid) has capacity > 0 and IS
     # consumed by the solver via from_bus/to_bus — it must be
     # treated as an electrical edge here too.
     def _is_wire_line(ln) -> bool:

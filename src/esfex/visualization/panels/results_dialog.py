@@ -363,7 +363,7 @@ class ResultsDialog(QDialog):
                             self._base_prefix["Global"] = ""
                         # The system selector must reflect the CURRENT run only.
                         # Older HDF5 files in the results dir are previous runs
-                        # (often other regions, e.g. Japan / Isla_Juventud) — with
+                        # (often of other systems) — with
                         # files sorted newest-first, stop after the latest run so
                         # its systems don't get polluted by stale ones.
                         break

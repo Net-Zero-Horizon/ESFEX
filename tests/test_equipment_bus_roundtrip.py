@@ -246,7 +246,7 @@ def _two_voltage_model():
 
 @pytest.mark.parametrize("how", ["bus_ids", "endpoints"])
 def test_a_line_added_between_buses_reloads_on_them(tmp_path, qapp, how):
-    # Finding 20 of the Caribbean case: add_line(from_bus=..., to_bus=...)
+    # add_line(from_bus=..., to_bus=...)
     # kept node endpoints; the save wrote the bus indices, but the loader
     # wired the line to each node's default bus (138 kV instead of 69 kV)
     from esfex.config.loader import load_config

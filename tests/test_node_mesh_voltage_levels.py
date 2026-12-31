@@ -170,7 +170,7 @@ def test_a_level_joined_only_through_another_node_takes_a_transformer():
     """Node A has no 220/110 kV transformer of its own, but its 110 kV level
     reaches B's, which B's transformer joins to the 220 kV network: A keeps
     both levels, and its 110 kV demand was served only through B's lines
-    (Sinuijeongbu, South Korea: a 345/154 kV station whose four transformers
+    (a 345/154 kV station whose four transformers
     the data lacks). It takes a transformer, rated as PyPSA-Eur rates those
     of a station: the larger sum of line capacity of its two buses."""
     buses = [_bus("a220", 0, 220.0, df=1.0), _bus("a110", 0, 110.0, lat=21.1),
@@ -286,8 +286,8 @@ def test_a_stray_fragment_does_not_anchor_the_node():
 
 
 def test_equivalent_lines_run_at_the_buses_frequency():
-    # Finding 21 of the Caribbean case: every equivalent line of a 60 Hz
-    # system (Dominican Republic, Puerto Rico) kept the 50 Hz default
+    # Every equivalent line of a 60 Hz
+    # system kept the 50 Hz default
     st = _two_level_case()
     validation.reduce_to_node_mesh(st)
     eq = list(_lines(st).values())
@@ -298,8 +298,8 @@ def test_equivalent_lines_run_at_the_buses_frequency():
 def test_a_node_holding_two_frequencies_keeps_a_bus_for_each():
     # A frequency converter station whose converter the data does not show
     # (or two systems meeting in one cluster) falls in one node: one bus for
-    # both joined the 50 Hz and 60 Hz networks (Japan: east and west Honshu
-    # through 18 equivalent lines)
+    # both joined the 50 Hz and 60 Hz networks (in one
+    # case through 18 equivalent lines)
     a50, a60 = _bus("a50", 0, 275.0), _bus("a60", 0, 275.0)
     b50, b60 = _bus("b50", 1, 275.0, lat=21.5), _bus("b60", 1, 275.0, lat=21.5)
     for b in (a50, b50):
@@ -316,7 +316,7 @@ def test_a_node_holding_two_frequencies_keeps_a_bus_for_each():
 
 
 def test_a_node_of_two_frequencies_keeps_one_set_of_levels_for_each():
-    """Node 97 of Japan at 150 nodes: buses of both frequencies, and its
+    """One node of a 150-node reduction: buses of both frequencies, and its
     60 Hz network in pieces that only meet in other nodes. Each piece was a
     set of buses of its own (eleven, six of them at 154 kV), so transformers
     the data has inside the node reached one piece only."""
@@ -364,9 +364,9 @@ def _strait(link=True, far_node=2):
 
 
 def test_two_networks_a_dc_link_joins_keep_a_bus_each():
-    # Japan at 150 nodes: a node took in both shores of the Tsugaru strait
-    # and its one bus joined Hokkaido to Honshu by a 6,703 MW AC line, where
-    # there are 900 MW of DC
+    # In a reduction to 150 nodes, a node took in both shores of a strait and
+    # its one bus joined the two networks by a 6,703 MW AC line, where there
+    # are 900 MW of DC
     st = _strait()
     validation.reduce_to_node_mesh(st)
     ac = [b for b in st.buses.values() if b.current_type == "AC"]

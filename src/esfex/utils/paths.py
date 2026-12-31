@@ -77,7 +77,7 @@ def resolve_project_data_file(
       This matters because the GUI runs by writing the config to a temp file in
       ``/tmp`` and launching the runner there: ``config_dir`` is then ``/tmp``,
       so a strict "must live under config_dir" check would reject every
-      absolute data path and silently drop the generator's profile (Japan: all
+      absolute data path and silently drop the generator's profile (all
       renewables fell back to constant availability).
     * A **relative** path is resolved under ``config_dir`` with
       :func:`safe_resolve_under`, which still refuses ``../`` traversal — the

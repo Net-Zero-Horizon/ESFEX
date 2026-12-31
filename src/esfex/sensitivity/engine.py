@@ -364,7 +364,7 @@ def get_config_parameters() -> list[SensitivityParameter]:
 def _iter_components(container) -> list[dict]:
     """Yield component dicts whether the container is a list or a name->dict map.
 
-    ESFEX configs (e.g. cuba.yaml) organize generators/technologies/batteries
+    ESFEX configs organize generators/technologies/batteries
     as name-keyed dicts; older/simpler configs may use lists.
     """
     if isinstance(container, dict):

@@ -2,7 +2,7 @@
 
 ## HDF5 Output Structure
 
-One HDF5 file is written per run, in the output directory (`esfex run`: `-o`, default `./results`; a Studio run: the `results` folder next to the saved configuration, see [Projects and their results](../gui/overview.md#projects-and-their-results)), named `<config_stem>_<ddmmyyyy>_<HHMM>.h5` (for example `results/isla_juventud_15012026_1030.h5`; the system name replaces the stem when there is no config file). The layout is organised by *kind* of data — static configuration, summary scalars, full time series, multi-system aggregates, and the MGA / SPORES sweep:
+One HDF5 file is written per run, in the output directory (`esfex run`: `-o`, default `./results`; a Studio run: the `results` folder next to the saved configuration, see [Projects and their results](../gui/overview.md#projects-and-their-results)), named `<config_stem>_<ddmmyyyy>_<HHMM>.h5` (for example `results/island_15012026_1030.h5`; the system name replaces the stem when there is no config file). The layout is organised by *kind* of data — static configuration, summary scalars, full time series, multi-system aggregates, and the MGA / SPORES sweep:
 
 ```
 <config_stem>_<ddmmyyyy>_<HHMM>.h5
@@ -67,11 +67,11 @@ These attributes describe how to slice the global block per system. They are wri
 | Attribute | Type | Description |
 |-----------|------|-------------|
 | `num_systems` | int | Number of subsystems |
-| `subsystem_names` | string[] | e.g. `["IslaJuventud", "Cuba"]` |
+| `subsystem_names` | string[] | e.g. `["Island", "Mainland"]` |
 | `subsystem_offsets` | int[] | Starting node index of each subsystem |
 | `subsystem_node_counts` | int[] | Number of nodes in each subsystem |
 
-The Studio results viewer (`_open_scenario` and `_system_node_range` in `esfex/visualization/panels/results_charts.py`) uses these to derive a per-system view from the global block — e.g. to extract Cuba's nodes from a `(10, T)` global array, it slices `[1:10, :]`.
+The Studio results viewer (`_open_scenario` and `_system_node_range` in `esfex/visualization/panels/results_charts.py`) uses these to derive a per-system view from the global block — e.g. to extract the mainland's nodes from a `(10, T)` global array, it slices `[1:10, :]`.
 
 ### Inside `detailed_results/year_YYYY_threshold_0/`
 
@@ -188,7 +188,7 @@ The annual capacity factor of a unit is the mean of its hourly values. Typical r
 One CSV file per dataset:
 
 ```bash
-esfex export -r results/isla_juventud_15012026_1030.h5 -f csv -o results/csv/
+esfex export -r results/island_15012026_1030.h5 -f csv -o results/csv/
 ```
 
 Output structure (one folder per scenario, directly under the output directory):
@@ -231,10 +231,10 @@ Attributes are not exported, so `cost_breakdown/`, `global/`, `inter_system/`, `
 Single workbook with summary and selected operational data:
 
 ```bash
-esfex export -r results/isla_juventud_15012026_1030.h5 -f excel -o results/
+esfex export -r results/island_15012026_1030.h5 -f excel -o results/
 ```
 
-This writes `results/isla_juventud_15012026_1030.xlsx` (the results file name with `.xlsx`). Sheets:
+This writes `results/island_15012026_1030.xlsx` (the results file name with `.xlsx`). Sheets:
 
 - **Summary**: per-year scalars from `/summary_results/` (one row per year)
 - **Generation**: first year only; one column per generator, summed across nodes, one row per timestep
@@ -242,10 +242,10 @@ This writes `results/isla_juventud_15012026_1030.xlsx` (the results file name wi
 ### JSON Export
 
 ```bash
-esfex export -r results/isla_juventud_15012026_1030.h5 -f json -o results/
+esfex export -r results/island_15012026_1030.h5 -f json -o results/
 ```
 
-This writes `results/isla_juventud_15012026_1030.json` with the root attributes, the `/summary_results/` arrays, and the attributes of each scenario (all attribute values as strings). Time-series data is omitted; use CSV or direct HDF5 access for time-series analysis.
+This writes `results/island_15012026_1030.json` with the root attributes, the `/summary_results/` arrays, and the attributes of each scenario (all attribute values as strings). Time-series data is omitted; use CSV or direct HDF5 access for time-series analysis.
 
 
 ---
@@ -260,7 +260,7 @@ The scenario key encodes the year and the threshold iteration: `year_2025_thresh
 ```python
 import h5py
 
-with h5py.File("results/isla_juventud_15012026_1030.h5", "r") as f:
+with h5py.File("results/island_15012026_1030.h5", "r") as f:
     # Top-level groups
     print("Groups:", list(f.keys()))
 
@@ -311,7 +311,7 @@ with h5py.File("results/isla_juventud_15012026_1030.h5", "r") as f:
 import h5py
 import matplotlib.pyplot as plt
 
-with h5py.File("results/isla_juventud_15012026_1030.h5", "r") as f:
+with h5py.File("results/island_15012026_1030.h5", "r") as f:
     sc = f["detailed_results/year_2025_threshold_0"]
     gen_group = sc["generation"]                 # group keyed by unit name
 
@@ -337,7 +337,7 @@ with h5py.File("results/isla_juventud_15012026_1030.h5", "r") as f:
 ### Plotting Prices
 
 ```python
-with h5py.File("results/isla_juventud_15012026_1030.h5", "r") as f:
+with h5py.File("results/island_15012026_1030.h5", "r") as f:
     sc = f["detailed_results/year_2025_threshold_0"]
     lmp = sc["nodal_electricity_prices"][:]    # (N, T)
 
@@ -358,7 +358,7 @@ with h5py.File("results/isla_juventud_15012026_1030.h5", "r") as f:
 ### Computing Custom Metrics
 
 ```python
-with h5py.File("results/isla_juventud_15012026_1030.h5", "r") as f:
+with h5py.File("results/island_15012026_1030.h5", "r") as f:
     sc = f["detailed_results/year_2025_threshold_0"]
 
     # Total generation per generator (summed across nodes and time)
@@ -390,7 +390,7 @@ with h5py.File("results/isla_juventud_15012026_1030.h5", "r") as f:
 ```python
 from esfex.io.exporter import ResultsExporter
 
-exporter = ResultsExporter("results/isla_juventud_15012026_1030.h5")
+exporter = ResultsExporter("results/island_15012026_1030.h5")
 
 # Export to CSV (fails on files with 3-D datasets; see CSV Export above)
 exporter.to_csv("results/csv/")
@@ -407,7 +407,7 @@ exporter.to_json("results/data.json")
 ```python
 from esfex.io.exporter import read_results
 
-results = read_results("results/isla_juventud_15012026_1030.h5")
+results = read_results("results/island_15012026_1030.h5")
 
 # Access metadata
 print(results["metadata"])
@@ -459,7 +459,7 @@ print(f"CO2 emissions:  {yr1.emissions:,.0f} tonnes")
 Near-optimal alternatives land in `/mga/` *inside the same results file* — there is no separate `mga_*.h5` file. The group root carries the metadata the viewer needs to pick a colour / label encoding (see [Near-Optimal Alternatives tutorial](../tutorials/mga.md)).
 
 ```python
-with h5py.File("results/isla_juventud_15012026_1030.h5", "r") as f:
+with h5py.File("results/island_15012026_1030.h5", "r") as f:
     if "mga" not in f:
         print("This run did not enable MGA / SPORES.")
     else:

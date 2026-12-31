@@ -1,7 +1,7 @@
 """CMIP6 climate-fetch retry for the SSP demand forecast.
 
 The Open-Meteo climate API rate-limits heavily; a bare request lost a node's
-future climate on the first HTTP 429 (seen building the Japan systems:
+future climate on the first HTTP 429 (seen in a build of many nodes:
 ``CMIP6 climate fetch failed @… 429``), degrading that node's SSP demand
 forecast. The fetch now retries transient failures with backoff.
 """

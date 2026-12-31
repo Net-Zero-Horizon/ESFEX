@@ -3,7 +3,7 @@
 The interruptions calendar shows one row per unit and node, so loading a
 project spreads a window on a whole generator or battery over every row of
 the unit, and saving wrote one window per node: a project grew at each load
-(Cuba: 61 windows, 691 after one load). A battery window cuts the whole
+(61 windows, 691 after one load). A battery window cuts the whole
 battery and overlapping windows multiply, so a 50 % derate of a battery at
 three nodes became 0.5³ = 12.5 % after a load and a save. Identical windows
 on the instances of a unit are now written once, without a node.

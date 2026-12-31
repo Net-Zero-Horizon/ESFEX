@@ -349,7 +349,7 @@ class TestTranslations:
 
 class TestGridBuilderHookDedup:
     """The Grid Builder availability hook must query the weather backend once
-    per distinct location, not once per generator (the Japan-scale bottleneck).
+    per distinct location, not once per generator (the bottleneck of a country).
 
     With the default ``open_meteo`` source the per-cell download goes through
     :mod:`open_meteo_weather` (quota-paced, disk-cached), so these tests stub

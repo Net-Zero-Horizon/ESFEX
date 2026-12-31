@@ -216,7 +216,7 @@ def _gas_only_myopic(tmp_path, solve_status, re_achieved=1.0748):
 
 def test_the_share_reached_does_not_move_the_target(tmp_path):
     """Each year's RE-3 floor started at the share reached the year before. Above
-    100 % (Cuba: 107 % in 2027) the next master had to reach 108 % with a
+    100 % (107 % in one case) the next master had to reach 108 % with a
     share capped at 1, and every later year was infeasible in presolve."""
     out, captured = _gas_only_myopic(tmp_path, lambda _: 1)
     assert out[0] is not None and len(captured) == 4

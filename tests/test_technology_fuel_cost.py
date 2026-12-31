@@ -3,7 +3,7 @@
 The loader filled ``fuel_cost`` from ``fuels`` only for generators, so a
 technology with ``fuel: Fuel_oil`` and no ``fuel_cost`` was built by the
 master as free generation and its units ran in the dispatch at no fuel cost
-(Cuba: 2,538 MW of fuel-oil engines). The loader rule itself is tested in
+(2,538 MW of fuel-oil engines). The loader rule itself is tested in
 test_loader_extra.py (TestTechnologyFuelLinking); this runs a plan end to end.
 """
 

@@ -278,7 +278,7 @@ def _nodes_without_load_bus(buses, num_nodes: int) -> list[int]:
 # The LP method of a HiGHS monolithic master whose configuration sets none:
 # interior point without crossover, the way PyPSA-Eur (`highs-default`) and
 # GenX solve their expansion LP. HiGHS's own choice for an LP is the dual
-# simplex, which on Cuba's master of one year per node, or of five years with
+# simplex, which on one master of one year per node, or of five years with
 # 12 investment zones, finds no feasible point in an hour; the interior point
 # solves them in 152 s and 354 s (and the year with 12 zones in 21 s against
 # 87-105 s). Crossover goes with the method: it takes longer than the
@@ -1012,7 +1012,7 @@ def _resolve_element_bus_mapping(
     The operational DC-OPF needs every existing piece of generation/storage
     capacity anchored to its real physical bus so the power-flow equations
     reflect the actual transmission topology.  Aggregated configs
-    (e.g. Cuba's ``Antonio Maceo`` with ``rated_power`` non-zero in 7
+    (e.g. a thermal plant with ``rated_power`` non-zero in 7
     different nodes) represent a fleet of plants distributed across the
     network — each per-node entry must land at the bus that actually
     hosts that piece.
@@ -2665,7 +2665,7 @@ class PowerSystemAdapter:
         a resource LIMIT (time / nodes / iterations) but holds a FEASIBLE primal
         point is also accepted: an operational dispatch that meets demand is a
         valid result, and discarding it turns a slow-but-solved window into a
-        total run failure (Japan's 72 h UC would grind the last ~2 % of the MIP
+        total run failure (a large 72 h UC would grind the last ~2 % of the MIP
         gap for the whole time limit, then fail — throwing away a usable
         dispatch). The optimality gap is logged loudly so the result is not
         mistaken for a proven optimum; loosen ``solver.gap`` or raise
@@ -6052,7 +6052,7 @@ class PrimaryEnergyAdapter:
             jl._ps_model = self._jl_model
             # In a `let`: at top level the objective and @objective's
             # temporaries became globals of Main, new ones every window, each
-            # holding its window's model (0.3 GB a window on Cuba: a year of
+            # holding its window's model (0.3 GB a window in one case: a year of
             # rolling horizon ran out of memory)
             jl_once(jl, "using JuMP")
             jl.seval("""
@@ -6232,7 +6232,7 @@ class PrimaryEnergyAdapter:
         """
         ESFEX = get_esfex_module()
         k = self.hours if step is None else min(int(step), self.hours)
-        # One call for all tanks (one per tank took 1.5 s a window on Cuba)
+        # One call for all tanks (one per tank took 1.5 s a window in one case)
         jl_levels = ESFEX.final_storage_levels(self._jl_vars, k)
         return {str(fuel): {n: float(v) for n, v in enumerate(np.asarray(levels, dtype=float))}
                 for fuel, levels in jl_levels.items()}

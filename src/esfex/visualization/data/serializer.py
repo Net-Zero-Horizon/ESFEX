@@ -2658,7 +2658,7 @@ def gui_state_to_yaml(
             # Per-system best-effort: a failure here must not silently
             # corrupt sibling systems (the previous outer-try swallowed
             # everything and skipped repair for every system after the
-            # first failure, which masked the cuba.yaml demand_fraction
+            # first failure, which masked a demand_fraction
             # sum=2 bug).
             _repair_log.warning(
                 "repair_bus_roles_and_demand failed for system %r — "
@@ -3388,7 +3388,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                     # ``bus.parent_node``, the authoritative mapping, instead
                     # of trusting the stored ints. Node indices shift whenever
                     # a node is removed, and the stored copies do not follow —
-                    # 614 of 673 Japan lines pointed at the wrong node pair
+                    # 614 of 673 lines of one case pointed at the wrong node pair
                     # after the build pruned 7 bus-less nodes, scrambling the
                     # node adjacency the whole model is built on.
                     "from_node": _line_node(ln, "from"),

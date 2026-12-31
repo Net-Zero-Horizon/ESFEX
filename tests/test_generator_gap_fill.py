@@ -1,5 +1,5 @@
 """Cross-source generator merge: another source's plant is dropped where an
-OSM plant already lists it (finding 2 of the Caribbean case: plants whose
+OSM plant already lists it (plants whose
 sources disagree on the fuel were kept twice)."""
 
 from __future__ import annotations
@@ -28,19 +28,19 @@ def _names(kept):
 
 
 def test_a_fossil_plant_listed_under_another_fuel_close_by_is_one_plant():
-    # Costa Sur: OSM 990 MW fuel oil, GEM's units as natural gas 100 m away
-    osm = _gen("osm", "Costa Sur", "Fuel Oil", 990.0)
-    gem = [_gen("gem", f"Costa Sur unit {i}", "Natural Gas", mw, 100.0)
+    # OSM 990 MW fuel oil, GEM's units as natural gas 100 m away
+    osm = _gen("osm", "South Plant", "Fuel Oil", 990.0)
+    gem = [_gen("gem", f"South Plant unit {i}", "Natural Gas", mw, 100.0)
            for i, mw in enumerate((85.0, 85.0, 410.0, 410.0))]
-    assert _names(_generator_gap_fill([osm, *gem], 2.0)) == ["Costa Sur"]
+    assert _names(_generator_gap_fill([osm, *gem], 2.0)) == ["South Plant"]
 
 
 def test_distinct_fossil_plants_of_other_fuels_stay():
-    # Sultana del Este (gas barge) 529 m from San Pedro Vapor (oil)
-    osm = _gen("osm", "San Pedro Vapor", "Diesel", 33.0)
-    gem = _gen("gem", "Sultana del Este", "Natural Gas", 153.9, 529.0)
+    # A gas barge 529 m from a steam plant on oil
+    osm = _gen("osm", "Port Steam", "Diesel", 33.0)
+    gem = _gen("gem", "East Barge", "Natural Gas", 153.9, 529.0)
     assert _names(_generator_gap_fill([osm, gem], 2.0)) == [
-        "San Pedro Vapor", "Sultana del Este"]
+        "East Barge", "Port Steam"]
 
 
 def test_same_fuel_keeps_its_wider_reach():

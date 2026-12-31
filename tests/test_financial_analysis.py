@@ -315,7 +315,7 @@ def mock_h5_investment_gen(tmp_path):
         tech_grp = f.create_group("system_configuration/technologies")
         tech_grp.attrs["num_technologies"] = 1
         t0 = tech_grp.create_group("technology_0")
-        t0.attrs["name"] = "Cuba/Solar PV"   # → dataset "Investment Cuba - Solar PV"
+        t0.attrs["name"] = "Mainland/Solar PV"   # → dataset "Investment Mainland - Solar PV"
         t0.attrs["invest_cost"] = 900000.0
 
         summary = f.create_group("summary_results")
@@ -328,7 +328,7 @@ def mock_h5_investment_gen(tmp_path):
             peak = 40.0 if yi == 0 else 100.0
             arr = np.full((1, 24), peak * 0.5)
             arr[0, 12] = peak  # peak hour defines installed MW proxy
-            gen_g.create_dataset("Investment Cuba - Solar PV", data=arr)
+            gen_g.create_dataset("Investment Mainland - Solar PV", data=arr)
             grp.create_dataset("electricity_prices", data=np.full(24, 50.0))
     return h5_path
 
@@ -348,7 +348,7 @@ def mock_h5_battery_invest(tmp_path):
         bt_grp = f.create_group("system_configuration/battery_technologies")
         bt_grp.attrs["num_battery_technologies"] = 1
         bt0 = bt_grp.create_group("battery_technology_0")
-        bt0.attrs["name"] = "Cuba/Li-ion Battery"
+        bt0.attrs["name"] = "Mainland/Li-ion Battery"
         bt0.attrs["invest_cost_power"] = 600000.0   # $/MW
         bt0.attrs["invest_cost_energy"] = 240000.0  # $/MWh
 
@@ -362,11 +362,11 @@ def mock_h5_battery_invest(tmp_path):
         chg = np.full((1, 24), 6.0); chg[0, 6] = 12.0    # power peak 12 MW (charge)
         soc = np.full((1, 24), 20.0); soc[0, 18] = 40.0  # energy peak 40 MWh
         grp.create_group("battery_discharge").create_dataset(
-            "Investment Cuba - Li-ion Battery", data=dis)
+            "Investment Mainland - Li-ion Battery", data=dis)
         grp.create_group("battery_charge").create_dataset(
-            "Investment Cuba - Li-ion Battery", data=chg)
+            "Investment Mainland - Li-ion Battery", data=chg)
         grp.create_group("battery_soc").create_dataset(
-            "Investment Cuba - Li-ion Battery", data=soc)
+            "Investment Mainland - Li-ion Battery", data=soc)
     return h5_path
 
 
@@ -395,7 +395,7 @@ def mock_h5_existing_plus_invest(tmp_path):
         tech_grp = f.create_group("system_configuration/technologies")
         tech_grp.attrs["num_technologies"] = 1
         t0 = tech_grp.create_group("technology_0")
-        t0.attrs["name"] = "Cuba/Solar PV"
+        t0.attrs["name"] = "Mainland/Solar PV"
         t0.attrs["fuel"] = "Sun"
         t0.attrs["invest_cost"] = 900000.0
 
@@ -411,7 +411,7 @@ def mock_h5_existing_plus_invest(tmp_path):
             # Small investment build, peak 5 MW from year 0
             inv_arr = np.full((1, 24), 2.5)
             inv_arr[0, 12] = 5.0
-            gen_g.create_dataset("Investment Cuba - Solar PV", data=inv_arr)
+            gen_g.create_dataset("Investment Mainland - Solar PV", data=inv_arr)
             grp.create_dataset("electricity_prices", data=np.full(24, 50.0))
     return h5_path
 

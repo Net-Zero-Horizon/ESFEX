@@ -201,7 +201,7 @@ def _bridge_flow_index(adj: dict[str, set[str]], inj: dict[str, float]):
     ``_flow_through_edge`` answers, per edge: if removing it disconnects the
     graph (a *bridge*), the ``|net injection|`` of the side reachable from
     the ``from`` endpoint; otherwise 0. Doing a fresh BFS per edge is
-    quadratic and was the dominant cost of a country-scale build (Japan:
+    quadratic and was the dominant cost of a country-scale build (in one,
     ~12k edges → minutes, the GUI appearing hung at "Building network…").
 
     A single **iterative** Tarjan bridge-finding pass (iterative so deep

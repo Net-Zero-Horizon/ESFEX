@@ -121,7 +121,7 @@ class TransformerForm(QWidget):
 
     def load_element(self, element_id: str):
         self._multi_ids = None
-        # Strip system prefix if present (e.g. "Cuba/698" → "698")
+        # Strip system prefix if present (e.g. "Mainland/698" → "698")
         raw_id = element_id.rsplit("/", 1)[-1] if "/" in element_id else element_id
         try:
             idx = int(raw_id)

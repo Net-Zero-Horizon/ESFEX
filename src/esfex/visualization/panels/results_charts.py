@@ -119,7 +119,7 @@ def _color_for(name: str, tech_colors: dict[str, str] | None = None) -> str:
         if name in tech_colors:
             return tech_colors[name]
         # Substring match for technology display names that include a
-        # system prefix (``Cuba/Wind Turbine``) — keeps the synthesised
+        # system prefix (``Mainland/Wind Turbine``) — keeps the synthesised
         # labels matching their tech entry.
         nl = name.lower()
         for key, color in tech_colors.items():
@@ -312,7 +312,7 @@ def _load_gen_data(scenario_grp: h5py.Group) -> dict[str, np.ndarray]:
     """Load generation data {name: [nodes x hours]} from scenario group.
 
     Handles both flat datasets (``generation/Solar PV``) and nested groups
-    created when generator names contained ``/`` (``generation/Cuba/Solar PV``).
+    created when generator names contained ``/`` (``generation/Mainland/Solar PV``).
     Result is memoised per scenario in the active cache so charts sharing
     the same scenario read + parse it once per batch.
     """
@@ -448,7 +448,7 @@ def orient_to_node_hours(arr: "np.ndarray", n_hours: Optional[int]) -> "np.ndarr
     downstream node-axis slices and per-hour sums act on the right axis.
 
     The naive "assume (nodes, hours)" layout only breaks when a run has more
-    nodes than hours (e.g. all of Japan: 72 nodes > 24 h): demand then gets
+    nodes than hours (e.g. 72 nodes > 24 h): demand then gets
     summed over hours and truncated to the first ``n_hours`` nodes, which
     inflated the load-shed share to 184 % instead of the true 69 %.
     """
@@ -501,7 +501,7 @@ def _system_node_range(
     h5f: h5py.File, base_prefix: str
 ) -> Optional[tuple[int, int]]:
     """Return the ``[lo, hi)`` global-node index range owned by the
-    system behind ``base_prefix`` (e.g. ``"systems/Cuba"``). ``None``
+    system behind ``base_prefix`` (e.g. ``"systems/Mainland"``). ``None``
     means no slicing applies (single-system run, or layout attrs
     missing)."""
     if not base_prefix:
@@ -1626,7 +1626,7 @@ def _build_gen_tech_map(
     that pre-date the ``technology`` field) or render them raw.
     """
     # Step 1: index techs by the short key (``key`` is system-scoped
-    # like ``Cuba__tech_wind``; the generator's ``technology`` attr
+    # like ``Mainland__tech_wind``; the generator's ``technology`` attr
     # carries just ``tech_wind``). Also indexes the full prefixed key
     # so a generator that happens to store the long form still resolves.
     techs: dict[str, dict] = {}
@@ -1649,7 +1649,7 @@ def _build_gen_tech_map(
             if isinstance(ttype, bytes):
                 ttype = ttype.decode()
             # Strip the system prefix from the display label
-            # ("Cuba/Wind Turbine" → "Wind Turbine") so identical
+            # ("Mainland/Wind Turbine" → "Wind Turbine") so identical
             # technologies across systems collapse into one legend
             # entry in cross-system charts.
             display = str(name).split("/", 1)[-1] if "/" in str(name) else str(name)
@@ -1670,9 +1670,9 @@ def _build_gen_tech_map(
             techs[key] = info
 
     # Step 2: walk every generator/battery and resolve its tech entry.
-    # We index by BOTH the original name (``Cuba/Generator node/6225271924``)
+    # We index by BOTH the original name (``Mainland/Generator node/6225271924``)
     # AND the display form produced by ``_load_gen_data`` when the
-    # name contains slashes (``Cuba - Generator node - 6225271924``).
+    # name contains slashes (``Mainland - Generator node - 6225271924``).
     # h5py uses ``/`` as a path separator, so generators with slashes
     # in their name are written as nested groups and the loader
     # reconstructs the label with ``" - "``. Without indexing both,
@@ -1713,7 +1713,7 @@ def _build_gen_tech_map(
 
     # Step 3: also index every TechnologyConfig by its full name so
     # synthesised series the runner writes as "Investment {tech.name}"
-    # (e.g. "Investment Cuba - Wind Turbine" — see runner's investment
+    # (e.g. "Investment Mainland - Wind Turbine" — see runner's investment
     # block) can be resolved via the "Investment " prefix stripper in
     # ``_resolve_gen_tech``.
     for src in (tech_configs or [], bat_tech_configs or []):
@@ -2519,7 +2519,7 @@ class GenerationMixChart(QWidget):
             total_cost_by_year: list[float] = []
             master_re_targets: list[float] = []
             # Battery operation data entries are named after their
-            # battery technology ("Investment Cuba - Li-ion Battery");
+            # battery technology ("Investment Mainland - Li-ion Battery");
             # collect them so the operation series can inherit the
             # configured battery-technology colour.
             battery_entry_names: set[str] = set()
@@ -2534,7 +2534,7 @@ class GenerationMixChart(QWidget):
                 _load_bat_tech_configs(h5f, "") if _is_per_system else bat_tech_configs
             )
             # Tech-name → info for investment-series lookups (full
-            # display name like "Cuba/Solar PV"). Same shape as the
+            # display name like "Mainland/Solar PV"). Same shape as the
             # entries in ``gen_tech_map``. Derived label index lets
             # us look up by short canonical label too.
             tech_name_to_info = _build_tech_label_index(
@@ -2726,7 +2726,7 @@ class GenerationMixChart(QWidget):
 
         # Battery operation series inherit the configured colour of the
         # battery technology that produced them. The data entries are
-        # named after the tech ("Investment Cuba - Li-ion Battery"), so
+        # named after the tech ("Investment Mainland - Li-ion Battery"), so
         # we resolve them through gen_tech_map (which indexes battery
         # techs by name). Charge is a lighter shade and spillage darker,
         # derived from the same config colour so the three read
@@ -5123,8 +5123,8 @@ def _build_mga_bundle(h5f, base_prefix: str) -> dict:
     #   * "tech_node" — one column per (technology, node) cell that any
     #                   alternative actually used > 1 MW; surfaces the
     #                   spatial substitution that the "tech" view hides
-    #                   (e.g., is Alt A putting Solar PV in Cuba vs Alt B
-    #                   in Holguín?)
+    #                   (e.g., is Alt A putting Solar PV in one node vs Alt B
+    #                   in another?)
     df_alt_order = list(range(n_alts))
     df_alt_links: list[dict] = []
     df_alt_max_h = 0.0
@@ -9785,7 +9785,7 @@ class UCLoadShedCurtailmentChart(QWidget):
             # arrays are (nodes, hours); orient everything to (nodes, hours)
             # first (via the hour axis) so the node count and node-range slice
             # act on the right axis. Without this, a run with more nodes than
-            # hours (all of Japan: 72 nodes > 24 h) mis-reads demand.
+            # hours (e.g. 72 nodes > 24 h) mis-reads demand.
             # NB: sc[key] is a lazy ``_ArrayShim`` — it exposes ``.shape`` but
             # not ``.ndim``; derive the rank from the shape length.
             _nh = (int(sc["electricity_prices"].shape[0])

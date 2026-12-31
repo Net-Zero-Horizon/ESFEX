@@ -280,7 +280,7 @@ A tangent is linear in the flow, so a line cannot lose more than its flow does, 
 
 **Flows at their step limit.** A flow that ends a solve at its step limit would have gone further. That solve is the optimum within the limits, which may not be that of the model, however well its losses hold: a short step leaves a small miss \(r_l (f - f^0)^2\). Xpress SLP does not take a solution with active step bounds for converged until the objective has stopped changing [**[122]**](../reference/bibliography.md#ref122), and ESFEX follows it, with its default count of iterations: the solves go on until the costs of the last five lie within 0.01 % of their mean. For a unit commitment window the tolerance is the gap its solves ended at, where that is wider.
 
-The solution is a local optimum of the model with losses \(r_l f^2\). In dispatch windows of Cuba, Japan and South Korea it takes 6 to 9 solves; in 18 windows of the last two, the cost is within 0.003 % of that of 14 solves.
+The solution is a local optimum of the model with losses \(r_l f^2\). In dispatch windows of three country-size networks it takes 6 to 9 solves; in 18 windows of two of them, the cost is within 0.003 % of that of 14 solves.
 
 A unit commitment window (a MIP) is solved in the same way. A solve after the first that ends in an error or short of optimal gives way to the solve before it, with a warning. Each `optimize!` starts again from the lossless model, so a model solved again after a change (Benders iterations, MGA, NPV retirement) gives the losses of its new flows. The solves after the first keep the LP method: Gurobi and CPLEX would restart a changed LP with simplex from the previous basis whatever `Method` (`CPXPARAM_LPMethod`) says, so with any method but simplex they ignore that basis (`LPWarmStart = 0`, `CPXPARAM_Advance = 0`, set back afterwards).
 
@@ -482,7 +482,7 @@ The result is the optimum of the model with every constraint: the ones left out 
 - `trans_reserve_duals` and `binding_contingencies` cover the constraints with a dual other than 0.
 - Only the constraints in use appear in the model by name, and a model file written before the solve has none. The solver log shows one solve per round, and `solver.time_limit` applies to each.
 
-In a 48 h unit commitment window of a Cuba case (266 lines) the model has 127,572 rows at the end, 41 of them outage constraints, instead of 3,382,411, with the same objective.
+In a 48 h unit commitment window of a network of 266 lines the model has 127,572 rows at the end, 41 of them outage constraints, instead of 3,382,411, with the same objective.
 
 ### Post-Optimization Contingency Analysis
 

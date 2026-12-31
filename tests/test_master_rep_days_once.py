@@ -2,7 +2,7 @@
 
 Each year picked its own peak-demand days, so the weather sample changed
 from year to year and the share the existing renewables give swung without
-any capacity change (Cuba myopic: 49 → 59 → 54 → 67 %), pushing some years
+any capacity change (a myopic run: 49 → 59 → 54 → 67 %), pushing some years
 over the RE growth cap. The days (or TSAM periods) are now chosen once, from
 the horizon-mean demand, and each year uses them with its own demand.
 """

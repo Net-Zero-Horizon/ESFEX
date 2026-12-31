@@ -156,7 +156,7 @@ end
 # `injection - flows out - losses/2 = 0`, so the coefficient of the flow goes
 # from -1 to -1 - r f₀ where it leaves and from 1 to 1 - r f₀ where it
 # arrives. Only values of the matrix change, none appears in it: HiGHS takes
-# 70 s to insert 97,000 of them one by one (a year of Cuba at 24 h steps).
+# 70 s to insert 97,000 of them one by one (a year of one case at 24 h steps).
 function linearise_losses!(losses::LineLosses, flows::Vector{Float64})
     steps = losses.steps
     rows = [c for s in steps for c in s.balances]
@@ -296,14 +296,14 @@ reached the limit $(LOSS_STEP_HITS) times running in the same direction. It star
 of the line's largest flow (Campaigne et al., "Testing Step-size Limits for
 Solving the Linearized Current Voltage AC Optimal Power Flow", FERC, 2013,
 found half of a variable's largest value best), at least $(100 * LOSS_STEP_FLOOR) % of the line's
-capacity: Cuba's lines run at a tenth of theirs, and half of a capacity they
+capacity: the lines of a real network may run at a tenth of theirs, and half of a capacity they
 never use limits nothing.
 
 A flow at its step limit would have gone further: the solve is the optimum
 within the limits, which may not be that of the model, however well its
 losses hold. Xpress SLP calls it a practical solution and takes it once the
 objective is static; so does this loop. Stopping on the losses alone left a
-48 h window of South Korea 0.17 % above its optimum at the third solve, with
+48 h window of one case 0.17 % above its optimum at the third solve, with
 38 of 4,512 flows at their limits; the sixth solve is at the optimum.
 
 Every `optimize!` starts again from the lossless model, so a model solved

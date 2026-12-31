@@ -1,7 +1,7 @@
 """The Grid Builder's minimum voltage takes decimals.
 
 It was a whole-number field, so a floor at a standard level such as 13.8 or
-34.5 kV could not be entered (34.5 kV keeps Isla de la Juventud's grid; 34
+34.5 kV could not be entered (34.5 kV keeps the grid of a small island; 34
 also lets in 33 kV distribution).
 """
 from __future__ import annotations

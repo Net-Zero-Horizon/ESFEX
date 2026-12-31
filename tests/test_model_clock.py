@@ -1,7 +1,7 @@
 """The model clock: one time base for every hourly series (round 30).
 
-Weather availability came in UTC while demand was in local time, so a Cuban
-case had its PV peak at hour 17 (solar noon in UTC) against a local-time
+Weather availability came in UTC while demand was in local time, so a case at UTC-5
+had its PV peak at hour 17 (solar noon in UTC) against a local-time
 demand. Every series is now saved on one fixed-offset clock.
 """
 
@@ -171,7 +171,7 @@ def _avail_config(model_clock=None):
     gen = SimpleNamespace(fuel="Solar", type="Renewable", rated_power=[50.0])
     nodes = SimpleNamespace(node_coordinates=[
         SimpleNamespace(latitude=HAVANA[0], longitude=HAVANA[1])])
-    cfg = SimpleNamespace(systems={"cuba": SimpleNamespace(
+    cfg = SimpleNamespace(systems={"island": SimpleNamespace(
         generators={"pv": gen}, nodes=nodes)})
     if model_clock is not None:
         cfg.temporal = SimpleNamespace(model_clock=model_clock)
@@ -189,13 +189,13 @@ def test_generator_saves_series_on_the_model_clock(mock_solar, tmp_path):
     cfg = _avail_config()                     # model_clock auto → Havana
     assert config_model_clock(cfg).zone == "America/Havana"
     out = generate_availability_profiles(cfg, [2023], tmp_path, "open_meteo")
-    saved = np.loadtxt(out["cuba/pv"], delimiter=",")
+    saved = np.loadtxt(out["island/pv"], delimiter=",")
     assert saved[0] == 5.0 and saved[-1] == 4.0
 
     # A case that records UTC keeps the series as they come.
     out = generate_availability_profiles(_avail_config("UTC"), [2023],
                                          tmp_path / "utc", "open_meteo")
-    assert np.loadtxt(out["cuba/pv"], delimiter=",")[0] == 0.0
+    assert np.loadtxt(out["island/pv"], delimiter=",")[0] == 0.0
 
 
 def test_update_config_yaml_records_the_clock(tmp_path):
@@ -204,14 +204,14 @@ def test_update_config_yaml_records_the_clock(tmp_path):
     path = tmp_path / "case.yaml"
     path.write_text(yaml.safe_dump({
         "temporal": {"resolution_hours": 1},
-        "systems": {"cuba": {"generators": {"pv": {"name": "PV"}}}},
+        "systems": {"island": {"generators": {"pv": {"name": "PV"}}}},
     }))
-    update_config_yaml(path, {"cuba/pv": tmp_path / "pv.csv"},
+    update_config_yaml(path, {"island/pv": tmp_path / "pv.csv"},
                        model_clock=ModelClock.from_zone("America/Havana"))
     data = yaml.safe_load(path.read_text())
     assert data["temporal"]["model_clock"] == "America/Havana"
     assert data["temporal"]["resolution_hours"] == 1
-    assert data["systems"]["cuba"]["generators"]["pv"]["Availability"] == "pv.csv"
+    assert data["systems"]["island"]["generators"]["pv"]["Availability"] == "pv.csv"
 
 
 def test_grid_builder_hook_saves_weather_on_the_model_clock(tmp_path):

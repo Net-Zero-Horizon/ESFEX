@@ -184,7 +184,7 @@ def test_load_shed_is_bounded_by_bus_demand():
     per-bus bound the solver can use it as a virtual generator: "shed" more
     than a bus consumes and export the surplus over the network. That is not
     hypothetical — with criticality-weighted VOLL it is *profitable* to shed
-    at a cheap bus to serve expensive ones, and Japan showed 1 504 MW shed at
+    at a cheap bus to serve expensive ones, and one case showed 1 504 MW shed at
     a 33 MW bus with 66 % of the reported shedding being this artefact.
 
     The DC-OPF path (the default for every UC run) bounded only the buses with
@@ -235,7 +235,7 @@ def test_load_shed_never_exceeds_bus_demand():
     per-bus upper bound the solver uses it as a virtual generator: it "sheds"
     more than a bus consumes and exports the surplus over the network. The
     DC-OPF path — the default for every UC run — had no such bound at all and
-    the AC-OPF path allowed twice the node's demand (Japan: 1 504 MW shed at a
+    the AC-OPF path allowed twice the node's demand (1 504 MW shed at a
     33 MW bus, with 66 % of the reported load shedding being this artefact
     rather than real unserved load).
     """

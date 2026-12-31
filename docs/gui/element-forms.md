@@ -273,7 +273,7 @@ Point" and "Fuel Source".)
 
 | Field | Unit | Description |
 |-------|------|-------------|
-| Name | -- | Source name (e.g., "Port of Mariel LNG Terminal") |
+| Name | -- | Source name (e.g., "North Port LNG Terminal") |
 | Node | -- | Associated network node |
 | Latitude / Longitude | degrees | Position on the map |
 | Fuels | -- | Fuel types supplied here (**Add** / **Remove**). |

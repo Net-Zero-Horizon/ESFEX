@@ -1,7 +1,7 @@
-"""OSM ways tagged with several voltages (Caribbean finding 9).
+"""OSM ways tagged with several voltages.
 
 A way that carries two circuit sets on shared towers is tagged with both
-voltages, ``voltage=115000;230000`` (Puerto Rico: 18 ways). The Grid Builder
+voltages, ``voltage=115000;230000`` (18 ways in one network). The Grid Builder
 read one voltage per line, the highest, and the first ``circuits`` value, so
 the 115 kV circuits were lost. PyPSA-Eur's OSM cleaning splits such a way
 into one line per voltage (``clean_osm_data._split_cells``), each with its

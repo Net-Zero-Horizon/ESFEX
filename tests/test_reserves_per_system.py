@@ -1,10 +1,10 @@
 """Reserves are held per system, and the RE target is a planning target.
 
-Two problems found on the Cuba case (economic_dispatch, one year):
+Two problems found on one case (economic_dispatch, one year):
 
 - The static and dynamic reserve requirement was held per node, covered only
   by units at that node: a node with demand and no unit was always short
-  (2.6 TWh of reserve shortfall in Cuba while the system had GWs free). The
+  (2.6 TWh of reserve shortfall while the system had GWs free). The
   requirement is now per system, covered by any reservable unit of the
   system; a merged run keeps one requirement per original system.
 - Without a master the adapter fell back to ``target_re_penetration``, so

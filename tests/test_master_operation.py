@@ -40,7 +40,7 @@ def _op(year, scenario_idx=0, start_hour=1, hours=2, nodes=2):
 
 def _convert(ops, years=(2030, 2031), scenarios=None):
     return operation_from_julia(
-        ops, generators=["Cuba/Gas", "Hydro"], technologies=["Cuba/Solar PV"],
+        ops, generators=["Mainland/Gas", "Hydro"], technologies=["Mainland/Solar PV"],
         batteries=[], battery_technologies=["Li-ion"], years=list(years),
         steps_per_year=8760, scenarios=scenarios)
 
@@ -51,8 +51,8 @@ def test_units_take_the_dispatch_dataset_names():
                           "weight": [365.0], "kind": ["representative"]}
     y = op["years"][2031]
     # '/' becomes ' - '; a unit the master builds is 'Investment <technology>'
-    assert set(y["generation"]) == {"Cuba - Gas", "Hydro", "Investment Cuba - Solar PV"}
-    assert y["generation"]["Investment Cuba - Solar PV"][0, 0] == 3.0
+    assert set(y["generation"]) == {"Mainland - Gas", "Hydro", "Investment Mainland - Solar PV"}
+    assert y["generation"]["Investment Mainland - Solar PV"][0, 0] == 3.0
     assert set(y["battery_charge"]) == {"Investment Li-ion"}
     assert set(y["reservoir_level"]) == {"Hydro"}
     assert y["demand"].shape == (2, 2)
@@ -101,7 +101,7 @@ def test_written_and_replaced_in_the_results_file(tmp_path):
         assert g["days/kind"][0].decode() == "representative"
         assert g["days/date"][0].decode() == "2030-01-01 00:00"
         y = g["year_2030"]
-        assert y["generation/Investment Cuba - Solar PV"].attrs["units"] == "MW"
+        assert y["generation/Investment Mainland - Solar PV"].attrs["units"] == "MW"
         assert y["battery_soc/Investment Li-ion"].attrs["units"] == "MWh"
         assert y["loss_load"].shape == (2, 2)
         assert "battery_spillage" not in y

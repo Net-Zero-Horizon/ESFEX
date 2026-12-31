@@ -79,8 +79,8 @@ class TestCellGrid:
 class TestMultiRingDomainClip:
     """Cells clip to a multi-ring (archipelago) domain, so an
     island nation's border nodes don't absorb a neighbouring country's cells.
-    Regression for the Japan demand: western nodes swallowed ~45 M of South
-    Korea + ~24 M of China, inflating their load ~10x (Kitakyushu 42 GW)."""
+    Regression: the nodes near the border swallowed ~69 M people of two
+    neighbours, inflating their load ~10x."""
 
     # Two disjoint 1°-boxes ~10° apart (e.g. two islands), plus the wide gap
     # of open water/foreign land between them.
@@ -105,7 +105,7 @@ class TestMultiRingDomainClip:
 class TestLandOverlapWeight:
     """A cell the region boundary crosses counts with the share of its land
     inside the region, not by whether its centre is inside: coastal cells
-    centred at sea were dropped whole (Cuba lost 7 % of its population)."""
+    centred at sea were dropped whole (one country lost 7 % of its population)."""
 
     # The 0.25° cell centred at (21.125, -79.875): lat 21.0–21.25, lon -80.0 – -79.75.
     LAT, LON = 21.125, -79.875
