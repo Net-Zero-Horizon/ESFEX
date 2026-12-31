@@ -955,9 +955,10 @@ class GeneratorConfig(BaseModel):
 
     risk_coefficient: list[float] = Field(
         default_factory=lambda: [1.0],
-        description="Per-node geographic risk derating factor (0-1). "
-        "Computed from hazard exposure and component fragility. "
-        "1.0 = no risk derating; 0.82 = 18% capacity derating.",
+        description="Per-node share of the year the unit is expected in service despite "
+        "natural hazards (0-1), from hazard exposure and component fragility. It multiplies "
+        "its availability in every hour, in the plan and in the dispatch. "
+        "1.0 = no risk; 0.82 = 18% less power.",
     )
 
 
@@ -1051,9 +1052,10 @@ class BatteryConfig(BaseModel):
 
     risk_coefficient: list[float] = Field(
         default_factory=lambda: [1.0],
-        description="Per-node geographic risk derating factor (0-1). "
-        "Computed from hazard exposure and component fragility. "
-        "1.0 = no risk derating; 0.82 = 18% capacity derating.",
+        description="Per-node share of the year the unit is expected in service despite "
+        "natural hazards (0-1), from hazard exposure and component fragility. It multiplies "
+        "its availability in every hour, in the plan and in the dispatch. "
+        "1.0 = no risk; 0.82 = 18% less power.",
     )
 
 
@@ -1150,9 +1152,10 @@ class TechnologyConfig(BaseModel):
     decommissioning_cost: list[float] = Field(default_factory=lambda: [0.0], description="Decommissioning cost ($/MW)")
     risk_coefficient: list[float] = Field(
         default_factory=lambda: [1.0],
-        description="Per-node geographic risk derating (0-1). Reduces effective capacity "
-        "credit to account for hazard exposure. Computed from node hazard intensity "
-        "and component fragility via the Risk Workbench.",
+        description="Per-node share of the year what is built is expected in service despite "
+        "natural hazards (0-1), from the node's hazard intensity and component fragility via "
+        "the Risk Workbench. It multiplies its availability in every hour, in the plan and in "
+        "the dispatch.",
     )
     color: Optional[str] = Field(default=None, description="Display color hex code (e.g. '#FF0000') for results visualization")
 
@@ -1198,8 +1201,9 @@ class BatteryTechnologyConfig(BaseModel):
     decommissioning_cost: list[float] = Field(default_factory=lambda: [0.0], description="Decommissioning cost ($/MW)")
     risk_coefficient: list[float] = Field(
         default_factory=lambda: [1.0],
-        description="Per-node geographic risk derating (0-1). Reduces effective capacity "
-        "credit to account for hazard exposure.",
+        description="Per-node share of the year what is built is expected in service despite "
+        "natural hazards (0-1). It multiplies its availability in every hour, in the plan and "
+        "in the dispatch.",
     )
     # Operating fields of the batteries it builds (as in BatteryConfig)
     ramp_up: list[float] = Field(
@@ -2517,7 +2521,7 @@ class SystemConfig(BaseModel):
         description="Require the master's capacity reserve: firm capacity for each node's "
         "peak × reserve_margin (capacity adequacy), for a plan that must meet an imposed "
         "margin. Off, the master has no adequacy rule: its representative and critical days "
-        "decide the capacity, and risk_coefficient has no effect on the plan")
+        "decide the capacity")
     npv_annual_return_rate: float = Field(default=0.15, ge=0, le=1, description="An existing battery's yearly revenue in its NPV, as a fraction of its power investment cost (invest_cost × MW), for the NPV-based retirement")
     # NPV-based retirement of existing units (development runs)
     npv_retirement: bool = Field(

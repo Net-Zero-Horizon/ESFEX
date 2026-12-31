@@ -256,25 +256,21 @@ def test_the_run_names_the_settings_only_the_rule_reads(caplog):
 
     from esfex.runner import _warn_adequacy_off
 
-    def said(master=None, risk=(0.8, 1.0), **update):
-        # A is at node 0 only: the Studio writes 0 where a unit is not
-        gens = {"a": _make_generator("A", "Non-renewable", "Oil", [10.0, 0.0],
-                                     risk_coefficient=[risk[0], 0.0]),
-                "b": _make_generator("B", "Non-renewable", "Oil", [0.0, 10.0],
-                                     risk_coefficient=[0.0, risk[1]])}
-        base = _make_system_config(num_nodes=2, name="S", generators=gens)
+    # The units' risk coefficients are not among them: they count in the
+    # units' availability, with the rule or without it
+    gen = _make_generator("A", "Non-renewable", "Oil", [10.0], risk_coefficient=[0.8])
+
+    def said(master=None, **update):
+        base = _make_system_config(num_nodes=1, name="S", generators={"a": gen})
         s = SystemConfig(**{**{k: getattr(base, k) for k in base.model_fields_set}, **update})
         caplog.clear()
         with caplog.at_level(logging.WARNING, logger="esfex.runner"):
             _warn_adequacy_off({"S": s}, master or SimpleNamespace(storage_firm_hours=None))
         return " ".join(r.getMessage() for r in caplog.records)
 
-    assert said(risk=(1.0, 1.0)) == ""
-    assert "risk_coefficient (1 units below 1)" in said()
-    assert "risk_coefficient (2 units below 1)" in said(risk=(0.8, 0.9))
-    assert "reserve_margin" not in said()
-    assert "reserve_margin, risk_coefficient" in said(reserve_margin=1.2)
+    assert said() == ""
+    assert "reserve_margin" in said(reserve_margin=1.2)
     # Declared off: the margin is known not to be read
-    assert "reserve_margin" not in said(reserve_margin=1.2, planning_reserve=False)
+    assert said(reserve_margin=1.2, planning_reserve=False) == ""
     assert "storage_firm_hours" in said(SimpleNamespace(storage_firm_hours=6.0))
     assert said(reserve_margin=1.2, planning_reserve=True) == ""

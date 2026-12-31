@@ -143,7 +143,7 @@ struct GeneratorConfig
     reservoir_inflow::UnitProfile             # (hours x buses) MW-eq
     # ... turbine/pump efficiency, evaporation, pump capacity, spillage,
     #     reservoir investment, min release, cascade, head dependence
-    risk_coefficient::Vector{Float64}         # Geographic derating (0-1)
+    risk_coefficient::Vector{Float64}         # Expected share in service (0-1), already in `availability`
     # ... reservoir_min_release, cascade, head dependence
     num_units::Vector{Int}                    # Identical units per bus (clustered UC); units_of(gen, b)
     reservoir_lead_time::Int                  # Years of construction of a reservoir expansion
@@ -160,6 +160,8 @@ UnitProfile(column, buses)    # column [hours x 1] at each of `buses` buses
 ```
 
 A matrix passed to the constructors of `GeneratorConfig`, `BatteryConfig`, `TechnologyConfig` and `BatteryTechnologyConfig` converts to the first form. Rows or columns selected from a profile (`profile[rows, :]`, `profile[:, cols]`) are a `UnitProfile` that still holds a single column once. A profile is read-only: `Matrix{Float64}(profile)` gives a matrix to modify.
+
+`in_service(profile, share)` gives the profile × a share per bus, without copying its values. The converters apply it with the unit's `risk_coefficient`, so `availability` already holds it; a unit built in Julia with a `risk_coefficient` below 1 needs `availability = in_service(profile, risk_coefficient)`. A profile of 0 rows answers that share through `storage_availability`.
 
 ### BatteryConfig
 
@@ -193,7 +195,7 @@ struct BatteryConfig
     ramp_down::Vector{Float64}
     fixed_cost::Vector{Float64}         # Per MW of discharge power per year
     reservable::Bool                    # Headroom counts towards reserves
-    availability::UnitProfile           # (steps x buses) factor on charge/discharge; 0 rows = 1.0
+    availability::UnitProfile           # (steps x buses) factor on charge/discharge; 0 rows = no profile
     inter_period_linking::Bool          # Its level links the master's TSAM periods
 end
 ```

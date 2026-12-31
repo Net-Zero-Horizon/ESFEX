@@ -631,6 +631,31 @@ import Clarabel
             @test cols isa UnitProfile && size(cols) == (3, 2) && size(cols.data) == (3, 1)
             @test_throws BoundsError p[:, [1, 5]]
 
+            # With a share in service per bus (risk_coefficient) every step
+            # counts × it, over the same values, and it stays with the rows
+            # and columns cut from the profile
+            q = ESFEX.in_service(p, [1.0, 0.5, 1.0, 0.8])
+            @test q.data === p.data && size(q) == (3, 4)
+            @test q[2, :] ≈ [0.2, 0.1, 0.2, 0.16]
+            @test q[[3, 1], :][1, 2] ≈ 0.15
+            @test q[:, [4, 1]][3, :] ≈ [0.24, 0.3]
+            @test Matrix{Float64}(q) ≈ repeat(col, 1, 4) .* [1.0 0.5 1.0 0.8]
+            @test ESFEX.in_service(p, ones(4)) === p
+            @test_throws DimensionMismatch ESFEX.in_service(p, [0.5, 1.0])
+            # A unit without a profile is available at its share
+            none = ESFEX.in_service(UnitProfile(zeros(0, 2)), [0.9, 1.0])
+            @test ESFEX.storage_availability(none, 7, 1) == 0.9
+            @test ESFEX.storage_availability(none, 7, 2) == 1.0
+            @test ESFEX.storage_availability(zeros(0, 2), 7, 1) == 1.0
+            @test ESFEX.firm_capacity_credit(none, 1, [3, 4]; variable = false) == 0.9
+            @test ESFEX.firm_capacity_credit(none, 1, [3, 4]; variable = false,
+                                             outage = t -> t == 3 ? 0.0 : 1.0) == 0.45
+            # A scheduled outage is on top of it
+            unit = ESFEX.with_fields(mkgen("U", "Non-renewable", "Gas", [1.0, 1.0], zeros(2),
+                                           none; nb = 2, H = 0))
+            (out,) = ESFEX.with_day_outages([unit], Dict((1, 0) => [1.0, 0.5]), [1, 2], 1, 2)
+            @test out.availability ≈ [0.9 1.0; 0.45 0.5]
+
             # A matrix is a profile with a column per bus, as given
             m = [0.5 1.0; 0.25 0.75]
             d = convert(UnitProfile, m)
@@ -9751,10 +9776,8 @@ import Clarabel
             gt = TechnologyConfig("GT", "Non-renewable", "Gas", [1.0], [50.0], half_at_peak,
                                   [1.0], [1.0], [1.0], [1.0], o, o, o, o, o, o, o, o,
                                   [25.0], o, o, 50.0, "AC", false, [1.0])
-            # mkgen leaves risk_coefficient at 0 (no firm capacity at all)
-            firm(g) = ESFEX.with_fields(g; risk_coefficient = [1.0])
             inp = MasterProblemInput(years = [2025], network = net1,
-                generators = firm.([gas, mill, pv]), batteries = [mkbat(avail = half_at_peak)],
+                generators = [gas, mill, pv], batteries = [mkbat(avail = half_at_peak)],
                 technologies = [gt], base_demand = reshape(demand, H24, 1),
                 target_re_penetration = 0.0, initial_re_penetration = 0.0,
                 representative_days_per_year = 1, min_day_separation = 1,
@@ -9770,6 +9793,21 @@ import Clarabel
             # firm: gas 100 × 0.5 + mill 30 × 1 + PV 40 × 0 + battery 20 × 0.5 = 90
             @test ESFEX.normalized_rhs(con) ≈ 1.2 * 100.0 - 90.0
             @test ESFEX.normalized_coefficient(con, vars.tech_investment[1][1][1]) ≈ 0.5
+
+            # A unit's share in service despite the hazards is in its
+            # availability: the rule counts it there, once
+            at(u, share) = ESFEX.with_fields(u; risk_coefficient = [share],
+                availability = ESFEX.in_service(u.availability, [share]))
+            risky = ESFEX.with_fields(inp; generators = [at(gas, 0.8), mill, pv],
+                                      batteries = [at(inp.batteries[1], 0.9)],
+                                      technologies = [at(gt, 0.5)])
+            model = ESFEX.Model()
+            vars = ESFEX.build_master_variables!(model, risky)
+            ESFEX.add_capacity_adequacy_constraints!(model, vars, risky)
+            con = constraint_by_name(model, "cap_adequacy_y1_node1")
+            # 100 × 0.5 × 0.8 + 30 + 20 × 0.5 × 0.9 = 79
+            @test ESFEX.normalized_rhs(con) ≈ 1.2 * 100.0 - 79.0
+            @test ESFEX.normalized_coefficient(con, vars.tech_investment[1][1][1]) ≈ 0.25
         end
 
         @testset "capacity adequacy: off without the planning reserve" begin

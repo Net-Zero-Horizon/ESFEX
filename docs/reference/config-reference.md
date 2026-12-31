@@ -237,7 +237,7 @@ One entry under `systems`. The uppercase aliases are the legacy keys the Studio 
 | `npv_retirement_max_iterations` | int (≥ 0) | `5` | Most rounds of retirements, each followed by a master re-solve; units still below the threshold after them are kept |
 | `npv_retirement_threshold` | float | `0` | A unit whose NPV ($) is below this is retired |
 | `reserve_margin` | float (≥ 1.0) | `1.15` | Margin of the capacity adequacy rule (e.g. 1.15 = 15%); read only with `planning_reserve: true` |
-| `planning_reserve` | bool | `false` | Whether the master requires its capacity reserve: firm capacity for each node's peak × `reserve_margin` ([Capacity Adequacy](../user-guide/master-problem.md#capacity-adequacy)), for a plan that must meet an imposed margin. `false`: the representative and critical days decide the capacity, and `risk_coefficient` has no effect on the plan |
+| `planning_reserve` | bool | `false` | Whether the master requires its capacity reserve: firm capacity for each node's peak × `reserve_margin` ([Capacity Adequacy](../user-guide/master-problem.md#capacity-adequacy)), for a plan that must meet an imposed margin. `false`: the representative and critical days decide the capacity |
 
 There is no `demand_growth` or `initial_re_penetration` key; both are ignored if present. The initial RE share is always computed from existing capacity.
 
@@ -617,7 +617,7 @@ Existing generating units, under `generators: {<key>: {...}}` or as legacy `unit
 | `q_max_mvar` | list[float] | `[]` | Max reactive power per node (MVAr). |
 | `q_min_mvar` | list[float] | `[]` | Min reactive power per node (MVAr). |
 | `power_factor` | float (> 0, ≤ 1) | `0.85` | Power factor for Q limit estimation when q_max/q_min not specified. |
-| `risk_coefficient` | list[float] | `[1.0]` | Per-node geographic risk derating factor (0-1). Computed from hazard exposure and component fragility. 1.0 = no risk derating; 0.82 = 18% capacity derating. Read by the plan only with `planning_reserve: true`. |
+| `risk_coefficient` | list[float] | `[1.0]` | Per-node share of the year (0-1) the unit is expected in service despite natural hazards. It multiplies its availability in every hour, in the plan and in the dispatch, and a generator's minimum output. 1.0 = no risk; 0.82 = 18% less power. |
 
 ### Reservoir hydro
 
@@ -687,7 +687,7 @@ Existing storage units, under `batteries: {<key>: {...}}` or as legacy `bat_<n>`
 | `Availability` / `availability_file` | str \| null | `null` | Availability profile file ([Availability Profiles](../user-guide/availability-profiles.md)): each hour's factor (0–1) multiplies the charge and discharge power, and the power the battery offers as reserve |
 | `bus_index` | int \| null | `null` | 0-based bus index; places this unit's capacity at the node that owns that bus |
 | `bus_id_per_node` | dict[int, str] \| null | `null` | `{node_index: bus_id}`: the bus that holds this unit's capacity at each node |
-| `risk_coefficient` | list[float] | `[1.0]` | Per-node geographic risk derating factor (0-1). Computed from hazard exposure and component fragility. 1.0 = no risk derating; 0.82 = 18% capacity derating. Read by the plan only with `planning_reserve: true`. |
+| `risk_coefficient` | list[float] | `[1.0]` | Per-node share of the year (0-1) the unit is expected in service despite natural hazards. It multiplies its availability in every hour, in the plan and in the dispatch, and a generator's minimum output. 1.0 = no risk; 0.82 = 18% less power. |
 
 The ramp limits, fixed cost, `reservable` and availability profile apply in the operational dispatch and in the master problem alike. The fixed cost is charged on the discharge power in service each year in the master and, prorated to the window's share of the year, in each dispatch window. Projects saved by earlier versions may still hold the generator fields `min_power`, `min_up`, `min_down`, `eff_at_rated`, `eff_at_min`, `start_up_cost` and `fuel_cost` on batteries: they had no effect, and the loader now reports them as unknown keys.
 
@@ -793,7 +793,7 @@ Candidate generation technology for the master problem, under `technologies: {<k
 | `current_type` | `AC` \| `DC` \| `AC_DC` | `"AC"` | Current type |
 | `reservable` | bool | by class | The units it builds hold reserve, in the master and in the dispatch. Not given: `false` for a variable renewable technology (sun, wind, ocean, water), `true` for the others. A variable renewable holds none whatever the key says |
 | `decommissioning_cost` | list[float] | `[0.0]` | Decommissioning cost per node ($/MW) |
-| `risk_coefficient` | list[float] | `[1.0]` | Per-node geographic risk derating (0-1), one value per node of the system. Reduces effective capacity credit to account for hazard exposure, in a plan with `planning_reserve: true`. The Risk Workbench's Apply writes it: \(1 - U\) of RISK-17b at each node's centroid, by the component type of the technology's fuel. |
+| `risk_coefficient` | list[float] | `[1.0]` | Share of the year (0-1) what is built is expected in service despite natural hazards, one value per node of the system. It multiplies its availability in every hour, in the plan and in the dispatch. The Risk Workbench's Apply writes it: \(1 - U\) of RISK-17b at each node's centroid, by the component type of the technology's fuel. |
 | `color` | str \| null | `null` | Display color hex code (e.g. '#FF0000') for results visualization |
 
 ---
@@ -824,7 +824,7 @@ Candidate storage technology, under `battery_technologies: {<key>: {...}}`. Ever
 | `spillage` | bool | `true` | Allow energy spillage |
 | `current_type` | `AC` \| `DC` | `"DC"` | Current type |
 | `decommissioning_cost` | list[float] | `[0.0]` | Decommissioning cost ($/MW) |
-| `risk_coefficient` | list[float] | `[1.0]` | Per-node geographic risk derating (0-1), one value per node of the system. Reduces effective capacity credit to account for hazard exposure, in a plan with `planning_reserve: true`. The Risk Workbench's Apply writes it: \(1 - U\) of RISK-17b at each node's centroid, component type `battery`. |
+| `risk_coefficient` | list[float] | `[1.0]` | Share of the year (0-1) what is built is expected in service despite natural hazards, one value per node of the system. It multiplies its availability in every hour, in the plan and in the dispatch. The Risk Workbench's Apply writes it: \(1 - U\) of RISK-17b at each node's centroid, component type `battery`. |
 | `ramp_up` | list[float] | `[0.0]` | Ramp-up limit of the batteries it builds (fraction of the power built per hour; 0 = no limit), as [BatteryConfig](#batteryconfig) |
 | `ramp_down` | list[float] | `[0.0]` | Ramp-down limit, likewise |
 | `fixed_cost` | list[float] | `[0.0]` | Fixed O&M ($ per MW of power built per year), charged every year the build is in service, on the power built (not degraded) |

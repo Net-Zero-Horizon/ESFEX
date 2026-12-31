@@ -148,7 +148,7 @@ Reservoir level, spillage and pumping variables are added for reservoir units.
 | \(c^{maint}_{g,n}\) | \$/MWh | Maintenance cost | `gen.maintenance_cost[n]` |
 | \(c^{CO_2}_g\) | \$/MWh | Carbon cost: `co2_cost` × the emission factor of the unit's fuel (per MWh of fuel) / the unit's rated efficiency | `co2_cost_per_mwh(input, gen, n)` |
 | \(c^{dec}_{g,n}\) | \$/MW | Decommissioning cost | `gen.decommissioning_cost[n]` |
-| \(\kappa^{risk}_{g,n}\) | [0,1] | Risk coefficient (capacity derating in CAP-1) | `risk_coefficient[n]` |
+| \(\kappa^{risk}_{g,n}\) | [0,1] | Risk coefficient: expected share of the year in service despite natural hazards, a factor on the unit's availability in every hour ([RISK-18a](risk-resilience.md#61-hazard-aware-capacity-constraints)) | `risk_coefficient[n]` |
 
 ### 4.2 Battery Parameters
 
@@ -514,12 +514,12 @@ Each corridor without a cost of its own is charged once, at the higher of its tw
 
 **Julia function**: `add_capacity_adequacy_constraints!(model, vars, input)`
 
-The system's `planning_reserve` switches this rule (off by default). Off, the master has none of the rows and variables of this section: no CAP row, no shortfall \(s^{cap}_{y,n}\) and no import variable. The capacity then follows from the power balance of the representative and critical days and the value of lost load, and the risk coefficient \(\kappa^{risk}\), which appears only here, has no effect.
+The system's `planning_reserve` switches this rule (off by default). Off, the master has none of the rows and variables of this section: no CAP row, no shortfall \(s^{cap}_{y,n}\) and no import variable. The capacity then follows from the power balance of the representative and critical days and the value of lost load.
 
 Firm generation and storage capacity, plus net imports at the peak, must meet peak demand with a reserve margin at each node:
 
 \[
-\sum_{n' \in n} \Big[ \sum_g \alpha^{cc}_{g,n'} \kappa^{risk}_{g,n'} \bar{P}^{cum}_{y,g,n'} + \sum_k \alpha^{cc}_{k,n'} \kappa^{risk}_{k,n'} \bar{P}^{tech}_{y,k,n'} + \sum_b \alpha^{cc}_{b,n'} \kappa^{risk}_{b,n'} \beta_{b,n'} \bar{P}^{bat,cum}_{y,b,n'} + \sum_k \alpha^{cc}_{k,n'} \kappa^{risk}_{k,n'} F^{bt}_{y,k,n'} \Big] + \sum_{m} \left( f^{cap}_{y,m \to n} - f^{cap}_{y,n \to m} \right) + s^{cap}_{y,n} \geq D^{peak}_{y,n} \cdot M_{res} \qquad \forall\, y,\; \text{node } n \tag{CAP-1}
+\sum_{n' \in n} \Big[ \sum_g \alpha^{cc}_{g,n'} \bar{P}^{cum}_{y,g,n'} + \sum_k \alpha^{cc}_{k,n'} \bar{P}^{tech}_{y,k,n'} + \sum_b \alpha^{cc}_{b,n'} \beta_{b,n'} \bar{P}^{bat,cum}_{y,b,n'} + \sum_k \alpha^{cc}_{k,n'} F^{bt}_{y,k,n'} \Big] + \sum_{m} \left( f^{cap}_{y,m \to n} - f^{cap}_{y,n \to m} \right) + s^{cap}_{y,n} \geq D^{peak}_{y,n} \cdot M_{res} \qquad \forall\, y,\; \text{node } n \tag{CAP-1}
 \]
 
 \[
@@ -557,7 +557,7 @@ The constraint (`cap_adequacy_y{y}_node{n}`) is per node and sums over the node'
 
 (`bat_tech_firm_power_…`, `bat_tech_firm_energy_…`; one per site of the technology). Both are linear. \(H^{firm}\) is `master_problem.storage_firm_hours`, or by default derived from the data (`critical_day_plan`, `master_storage_firm_hours`): the longest stretch of a critical day (§8.1b) without solar, i.e. the steps where the solar profiles (those at most 1 % of their peak at the same step of the day on at least 90 % of days), weighted by the capacity behind them, give at most 1 % of their peak, read cyclically through the day; without a solar profile, the longest stretch whose renewable supply index stays below the relative demand; 4 h without renewable profiles; between one step and 24 h. Earlier versions counted every battery at its full power whatever its duration, so a 4-hour battery covered a 13-hour low-renewable night on paper and the dispatch shed load at night.
 
-A unit without an availability profile counts fully. Earlier versions counted every non-`Renewable` unit and all storage fully whatever their availability, and `Renewable` dispatchable units (biomass, reservoir hydro) at the minimum of their profile (0 for a seasonal mill). \(\kappa^{risk}\) is the `risk_coefficient` (default 1; see [Risk & Resilience](risk-resilience.md)); life-extended capacity counts at its firm share and risk coefficient, like the unit it extends. \(D^{peak}_{y,n}\) is the maximum of the node's demand over the year's time steps.
+A unit without an availability profile counts fully. The availability \(a\) includes the unit's risk coefficient \(\kappa^{risk}\) (`risk_coefficient`, default 1; see [Risk & Resilience](risk-resilience.md)), which this rule therefore does not apply again. Earlier versions counted every non-`Renewable` unit and all storage fully whatever their availability, and `Renewable` dispatchable units (biomass, reservoir hydro) at the minimum of their profile (0 for a seasonal mill). Life-extended capacity counts at its firm share, like the unit it extends. \(D^{peak}_{y,n}\) is the maximum of the node's demand over the year's time steps.
 
 ### 7.5 RE Target Constraints (RE)
 

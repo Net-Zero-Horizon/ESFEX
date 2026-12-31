@@ -383,6 +383,10 @@ holds that column once and answers it for any bus. A unit present at many
 buses, or one unit per bus in a system with many buses, would otherwise
 carry buses × steps values per unit for steps values of content.
 
+An availability also holds the unit's share in service at each bus (its
+`risk_coefficient`, [`in_service`](@ref)), and answers its values × that
+share.
+
 - `UnitProfile(matrix)`: one column per bus, as given. A matrix converts to
   this where a profile is expected (the fields of `GeneratorConfig`,
   `BatteryConfig`, `TechnologyConfig`, `BatteryTechnologyConfig`).
@@ -394,12 +398,16 @@ Selecting rows (`profile[rows, :]`) or columns (`profile[:, cols]`) gives a
 struct UnitProfile <: AbstractMatrix{Float64}
     data::Matrix{Float64}  # [step × bus], or [step × 1]: the same at every bus
     buses::Int
+    share::Vector{Float64}  # factor on every step per bus; empty: 1 at every bus
 
-    function UnitProfile(data::Matrix{Float64}, buses::Int)
+    function UnitProfile(data::Matrix{Float64}, buses::Int, share::Vector{Float64} = Float64[])
         size(data, 2) == buses || size(data, 2) == 1 ||
             throw(DimensionMismatch("a unit profile has one column or one per bus: " *
                                     "$(size(data, 2)) columns for $(buses) buses"))
-        return new(data, buses)
+        isempty(share) || length(share) == buses ||
+            throw(DimensionMismatch("a unit profile has one share per bus: " *
+                                    "$(length(share)) shares for $(buses) buses"))
+        return new(data, buses, share)
     end
 end
 
@@ -424,17 +432,40 @@ Base.size(profile::UnitProfile) = (size(profile.data, 1), profile.buses)
 
 Base.@propagate_inbounds function Base.getindex(profile::UnitProfile, t::Int, b::Int)
     @boundscheck checkbounds(profile, t, b)
-    return @inbounds profile.data[t, size(profile.data, 2) == 1 ? 1 : b]
+    v = @inbounds profile.data[t, size(profile.data, 2) == 1 ? 1 : b]
+    return isempty(profile.share) ? v : v * @inbounds profile.share[b]
 end
 
 Base.getindex(profile::UnitProfile, rows::AbstractVector{<:Integer}, ::Colon) =
-    UnitProfile(profile.data[rows, :], profile.buses)
+    UnitProfile(profile.data[rows, :], profile.buses, profile.share)
 
 function Base.getindex(profile::UnitProfile, ::Colon, cols::AbstractVector{<:Integer})
     checkbounds(profile, :, cols)
-    is_uniform(profile) && return UnitProfile(profile.data, length(cols))
-    return UnitProfile(profile.data[:, cols], length(cols))
+    share = isempty(profile.share) ? profile.share : profile.share[cols]
+    is_uniform(profile) && return UnitProfile(profile.data, length(cols), share)
+    return UnitProfile(profile.data[:, cols], length(cols), share)
 end
+
+"""
+    in_service(profile::UnitProfile, share) -> UnitProfile
+
+The availability `profile` of a unit whose expected share in service at bus
+`b` is `share[b]` (its `risk_coefficient`): every step × that share. The
+values of `profile` are not copied.
+"""
+in_service(profile::UnitProfile, share::Vector{Float64}) =
+    all(==(1.0), share) ? profile : UnitProfile(profile.data, profile.buses, share)
+
+"""
+    share_in_service(availability, b) -> Float64
+
+Availability at bus `b`, in every step, of a unit without a profile (an
+`availability` of 0 rows): its share in service ([`in_service`](@ref)), 1.0
+without one.
+"""
+share_in_service(::AbstractMatrix, b::Int) = 1.0
+share_in_service(availability::UnitProfile, b::Int) =
+    isempty(availability.share) ? 1.0 : availability.share[b]
 
 
 """
@@ -527,7 +558,7 @@ struct GeneratorConfig
     reservoir_spillage_allowed::Bool
     reservoir_invest_cost::Vector{Float64}
     reservoir_invest_max::Vector{Float64}
-    risk_coefficient::Vector{Float64}     # Geographic risk derating per node (0-1)
+    risk_coefficient::Vector{Float64}     # Expected share in service per node (0-1), already in `availability`
     # Mandatory minimum release (MW-eq) per node — ecological / minimum
     # environmental flow. Default 0 is neutral. (Minimum stable generation is
     # already handled by the existing `min_power` field.)
@@ -787,7 +818,7 @@ Battery/storage configuration.
 - `current_type::String`: Current type ("AC" or "DC")
 - `degradation_rate::Vector{Float64}`: Age-based capacity degradation rate per node
 - `throughput_degradation_cost::Vector{Float64}`: Cycling wear cost per MWh discharged
-- `risk_coefficient::Vector{Float64}`: Geographic risk derating per node (0-1)
+- `risk_coefficient::Vector{Float64}`: Expected share in service per node (0-1), already in `availability`
 - `ramp_up::Vector{Float64}`: Fraction of the rated charge/discharge power by
   which charging or discharging may rise per hour (× the step length; 0 = no limit)
 - `ramp_down::Vector{Float64}`: Same for a fall in charging or discharging power
@@ -823,7 +854,7 @@ struct BatteryConfig
     current_type::String  # "AC" or "DC"
     degradation_rate::Vector{Float64}  # Age-based capacity degradation rate per node
     throughput_degradation_cost::Vector{Float64}  # $/MWh discharged — cycling wear cost
-    risk_coefficient::Vector{Float64}  # Geographic risk derating per node (0-1)
+    risk_coefficient::Vector{Float64}  # Expected share in service per node (0-1), already in `availability`
     ramp_up::Vector{Float64}       # fraction of rated power per hour, 0 = no limit
     ramp_down::Vector{Float64}
     fixed_cost::Vector{Float64}    # per MW of discharge power per year
@@ -875,11 +906,11 @@ is_renewable_unit(unit) = unit.type == "Renewable"
     storage_availability(availability, t, b) -> Float64
 
 Factor on a battery's (or battery technology's) charge and discharge power
-at step `t` and bus `b`: `availability[t, b]`, or 1.0 when the unit has no
-profile (0-row matrix).
+at step `t` and bus `b`: `availability[t, b]`, or its share in service (1.0
+without hazard risk) when the unit has no profile (0-row matrix).
 """
 storage_availability(availability::AbstractMatrix, t::Int, b::Int) =
-    size(availability, 1) == 0 ? 1.0 : availability[t, b]
+    size(availability, 1) == 0 ? share_in_service(availability, b) : availability[t, b]
 
 """
     storage_ramp_limit(ramp, tres, power) -> Union{Nothing, Any}
@@ -944,7 +975,7 @@ struct TechnologyConfig
     frequency_hz::Float64
     current_type::String
     reservable::Bool
-    risk_coefficient::Vector{Float64}  # Geographic risk derating per node (0-1)
+    risk_coefficient::Vector{Float64}  # Expected share in service per node (0-1), already in `availability`
     lead_time::Int  # years of construction before a build enters service
 end
 
@@ -985,7 +1016,7 @@ struct BatteryTechnologyConfig
     spillage::Bool
     current_type::String
     decommissioning_cost::Vector{Float64}
-    risk_coefficient::Vector{Float64}  # Geographic risk derating per node (0-1)
+    risk_coefficient::Vector{Float64}  # Expected share in service per node (0-1), already in `availability`
     # Operating fields of the batteries it builds (see BatteryConfig)
     ramp_up::Vector{Float64}
     ramp_down::Vector{Float64}

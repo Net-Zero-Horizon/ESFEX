@@ -51,6 +51,7 @@ from esfex.bridge.converters import (
     StaticConversions,
     battery_availability_key,
     battery_technology_availability_key,
+    share_in_service,
     transformer_bus_pairs,
 )
 from esfex.models.financial_analysis import annuity_factor, attr_builds, within_life
@@ -282,36 +283,17 @@ def _warn_shared_settings(names: list[str], systems: list) -> None:
                        "which they set differently: " + ", ".join(kept))
 
 
-def _derated_by_risk(unit) -> bool:
-    """Whether *unit* has a risk coefficient below 1 at a node where it has
-    capacity or may be built: the Studio writes 0 at every other node."""
-    risk = unit.risk_coefficient or [1.0]
-    powers = [getattr(unit, key, None) or [0.0] for key in ("rated_power", "invest_max_power")]
-    nodes = max(map(len, [risk, *powers]))
-
-    def per_node(values, missing):      # one value holds at every node
-        return values * nodes if len(values) == 1 else values + [missing] * (nodes - len(values))
-
-    return any(r < 1.0 and max(p) > 0.0 for r, *p in
-               zip(per_node(risk, 1.0), *(per_node(p, 0.0) for p in powers)))
-
-
 def _warn_adequacy_off(systems: dict, master_cfg) -> None:
     """Say which settings the plan does not read because the capacity adequacy
-    rule is off (``planning_reserve``, the default): a risk coefficient below
-    1, the firm hours of the batteries, and a ``reserve_margin`` written in a
-    configuration that says nothing about the rule."""
+    rule is off (``planning_reserve``, the default): the firm hours of the
+    batteries, and a ``reserve_margin`` written in a configuration that says
+    nothing about the rule."""
     for name, s in systems.items():
         if s.planning_reserve:
             continue
         unread = []
         if "reserve_margin" in s.model_fields_set and "planning_reserve" not in s.model_fields_set:
             unread.append("reserve_margin")
-        units = [u for block in (s.generators, s.batteries, s.technologies, s.battery_technologies)
-                 for u in (block or {}).values()]
-        at_risk = sum(map(_derated_by_risk, units))
-        if at_risk:
-            unread.append(f"risk_coefficient ({at_risk} units below 1)")
         if getattr(master_cfg, "storage_firm_hours", None):
             unread.append("master_problem.storage_firm_hours")
         if unread:
@@ -4723,7 +4705,8 @@ class Orchestrator:
         the first year has them in service (:func:`existing_power_in_service`):
         nothing where a unit enters service later or is past its
         ``life_time``, and otherwise its power shrunk by its age, as the
-        dispatch and the master's days count an existing unit. A unit past
+        dispatch and the master's days count an existing unit, × its share in
+        service despite the hazards (``risk_coefficient``). A unit past
         its lifetime that the master may keep (life extension) is a decision
         of the master and does not count, as in the master's own count of the
         existing renewables (``existing_vre_available``)."""
@@ -4732,10 +4715,12 @@ class Orchestrator:
             # development zone): the helper would repeat its last value
             power = [float(p) for p in gen.rated_power[:num_nodes]]
             power += [0.0] * (num_nodes - len(power))
-            return existing_power_in_service(
+            power = existing_power_in_service(
                 {"rated_power": power, "initial_age": gen.initial_age,
                  "life_time": gen.life_time, "degradation_rate": gen.degradation_rate},
                 "rated_power", num_nodes, 0)
+            return [p * s for p, s in
+                    zip(power, share_in_service(gen.risk_coefficient, power, num_nodes))]
 
         return [
             (key, in_service(gen))
@@ -4827,7 +4812,8 @@ class Orchestrator:
         """Renewable power the year's fleet has available per hour and node,
         ``(hours, nodes)`` in MW: the renewable units of *units_config* (the
         existing ones and the plan's builds up to the year), each at its
-        rated power × its availability (``_renewable_available``)."""
+        rated power × its share in service despite the hazards
+        (``risk_coefficient``) × its availability (``_renewable_available``)."""
         b2n = getattr(self, '_bus_to_node', None)
         units = []
         for ukey, udata in units_config.items():
@@ -4845,7 +4831,8 @@ class Orchestrator:
             # demand here are per-node, so aggregate rated to per-node first —
             # otherwise per-bus arrays get indexed as if they were per-node,
             # reading only the first num_nodes buses and grossly undercounting.
-            arr = list(rated)
+            arr = [p * s for p, s in zip(rated, share_in_service(
+                udata.get("risk_coefficient"), rated, len(rated)))]
             rated_per_node = np.zeros(num_nodes)
             if len(arr) == num_nodes:
                 rated_per_node = np.asarray(arr[:num_nodes], dtype=float)
@@ -5912,15 +5899,16 @@ class Orchestrator:
         """``_master_re_profiles`` with, for each profile, the renewable
         capacity behind it (MW): the rated power of the existing units plus
         the investment limit of the candidate technologies sharing it, over
-        all nodes. It weighs the profile in the renewable supply of the
-        critical days (``master_critical_days``)."""
+        all nodes, × their share in service (``risk_coefficient``). It weighs
+        the profile in the renewable supply of the critical days
+        (``master_critical_days``)."""
         cache = self._availability_cache or {}
         groups: dict[bytes, list] = {}
-        units = [(k, g.rated_power) for k, g in self.primary_system.generators.items()
-                 if g.type == "Renewable"]
-        units += [(k, t.invest_max_power) for k, t in self.primary_system.technologies.items()
-                  if t.type == "Renewable"]
-        for key, cap in units:
+        units = [(k, g.rated_power, g.risk_coefficient)
+                 for k, g in self.primary_system.generators.items() if g.type == "Renewable"]
+        units += [(k, t.invest_max_power, t.risk_coefficient)
+                  for k, t in self.primary_system.technologies.items() if t.type == "Renewable"]
+        for key, cap, risk in units:
             avail = cache.get(key)
             if avail is None or len(avail) == 0:
                 continue
@@ -5930,6 +5918,7 @@ class Orchestrator:
             if resolution_hours > 1:
                 avail = aggregate_to_resolution(avail, target_hours=resolution_hours)
             cap = np.asarray(cap or [], dtype=float)
+            cap = cap * share_in_service(risk, cap, len(cap))
             mask = np.zeros(avail.shape[1], dtype=bool)
             if len(cap) == avail.shape[1]:
                 mask = cap > 0
