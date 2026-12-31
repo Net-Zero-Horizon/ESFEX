@@ -1241,11 +1241,8 @@ def life_extension_summary(sys, num_years: int) -> dict:
 
 def master_converter_index(converters) -> List[int]:
     """Index of each converter the master models: those whose two ends are
-    two buses of its network (``converter_ends``). On a master with one bus
-    per node a converter with both ends in one node, as the AC and DC buses
-    of an HVDC terminal, joins nothing: it is left out, as are the lines and
-    transformers inside a node, and as PyPSA's clustering drops a link whose
-    two buses fall in one cluster. The dispatch keeps it on its buses."""
+    two buses of its network (``converter_ends``). One with both ends on the
+    same bus joins nothing and is left out."""
     return [k for k, c in enumerate(converters or [])
             if converter_ends(c)[0] != converter_ends(c)[1]]
 
@@ -3552,8 +3549,20 @@ class MasterProblemAdapter:
         value) when a range has only the first four entries."""
         ESFEX = get_esfex_module()
         jl_ranges = jl_once(jl, "Vector{SystemNodeRange}")()
+        from esfex.bridge.converters import node_bus_mapping_required
+
+        buses = getattr(self.system_config, "buses", None) or []
+        on_buses = node_bus_mapping_required(buses, self.system_config.num_nodes)
         for rng in self.system_node_ranges:
             name, first_bus, num_buses, initial_re = rng[:4]
+            if on_buses:
+                # The range names the system's nodes: its buses, which the
+                # merge keeps together
+                own = [i for i, b in enumerate(buses)
+                       if first_bus <= b.parent_node + 1 < first_bus + num_buses]
+                if own != list(range(own[0], own[0] + len(own))):
+                    raise ValueError(f"The buses of system {name} are not together.")
+                first_bus, num_buses = own[0] + 1, len(own)
             policy = [float(v) for v in rng[4:7]] or [float("nan")] * 3
             jl_once(jl, "push!")(jl_ranges, ESFEX.SystemNodeRange(
                 str(name), int(first_bus), int(num_buses), float(initial_re), *policy
@@ -3795,8 +3804,7 @@ class MasterProblemAdapter:
         left_out = [c.name for kind, c_list in convs.items() for k, c in enumerate(c_list)
                     if k not in self._master_converters[kind]]
         if left_out:
-            logger.info("Master: %d converter(s) with both ends in one node left out "
-                        "(the dispatch models them): %s", len(left_out), ", ".join(left_out))
+            logger.info("Master: %d converter(s) with both ends on one bus left out: %s", len(left_out), ", ".join(left_out))
         jl_network = convert_network_config(
             sys.nodes, sys.dc_power_flow, sys.fuel_transport_distances,
             transmission_lines_geo=sys.transmission_lines_geo or None,

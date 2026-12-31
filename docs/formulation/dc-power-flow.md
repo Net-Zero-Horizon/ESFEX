@@ -145,7 +145,7 @@ An operator limits the exchange between two areas below the sum of the ratings o
 
 with \(L_k\) = `limit_mw` and \(R_k\) = `reverse_limit_mw`. What the master builds on the group's lines raises both limits by as much, and the dispatch of the following years has the raised ones. The constraints are `interface_max_i{k}_t{t}` and `interface_min_i{k}_t{t}`.
 
-The master of a system with several buses per node has one link per pair of nodes. A group there holds the links its lines are part of. A line between the same two nodes that the group does not name adds its capacity to both limits, and so does a member inside one node, because the master cannot tell their flow apart.
+The master holds the same groups on the same lines and transformers.
 
 - Every `power_flow_mode` has these limits. The AC-OPF modes put them on the active power in the middle of each branch.
 - They bound the flow before any contingency: N-1 and SCOPF check the flow after an outage against the ratings of the lines, not against the group's limit.
@@ -234,13 +234,7 @@ A branch that carries \(f\) MW loses \(r f^2\) MW. `dc_power_flow.loss_model` sa
 
 The loss coefficient of a branch is its per-unit series resistance \(R_l\): `resistance_pu` for lines (0 when not given, i.e. lossless) and the transformer resistance above for transformers.
 
-The master problem's representative days and the Benders subproblems use the same `loss_model` (and, for `pwl`, the same `pwl_loss_tolerance_mw`). Their network has one link per connected node pair (from `nodes_connections`). The link's reactance and resistance are those of the bus-level lines joining the two nodes in parallel, the resistance weighted by how the flow splits between them:
-
-\[
-X^{link}_{ij} = \Big(\sum_k 1/X_k\Big)^{-1}, \qquad R^{link}_{ij} = \sum_{k} R_k \, s_k^2, \qquad s_k = \frac{1/X_k}{\sum_{m} 1/X_m}
-\]
-
-with \(R_k\), \(X_k\) those of each whole line. A node pair with no bus-level lines between them gets a lossless link whose reactance is derived from its `fuel_transport_distances` entry and `voltage_level_kv` (0.01 p.u. without a distance).
+The master problem's representative days and the Benders subproblems use the same `loss_model` (and, for `pwl`, the same `pwl_loss_tolerance_mw`). They run on the same network, with the resistance of each line and transformer.
 
 ### Physical Model
 

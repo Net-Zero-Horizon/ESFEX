@@ -31,7 +31,7 @@ class Orchestrator:
 | `config` | `ESFEXConfig` | The validated configuration |
 | `output_dir` | `Path` | Output directory (created if needed) |
 | `primary_system` | `SystemConfig` | All systems of `meta_network.systems` merged into one operational (bus-level) system, used for dispatch. Inter-system links become extra transmission lines |
-| `master_system` | `SystemConfig` | The same merged system at node level, used by the master problem |
+| `master_system` | `SystemConfig` | The same merged system, used by the master problem: its own copy of the network (`plan_network`), which stays that of the first year |
 | `system_name` | `str` | The system names joined with `_` (for example `Island_Mainland`) |
 | `state` | `Optional[SimulationState]` | Current simulation state (set during `run()`) |
 | `results` | `list[YearResults]` | The years dispatched so far, as `run()` returns them |

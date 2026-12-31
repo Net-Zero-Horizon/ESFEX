@@ -281,6 +281,30 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **The plan uses the dispatch's network.** The master merged the buses of
+  each node into one: the transformers and converters inside a node did not
+  limit it, and the lines of a pair of nodes were one line. It now solves on
+  the buses, lines, transformers and converters of the dispatch, with the
+  same power flow, so it plans what the dispatch can deliver. Investments
+  are still decided per node: a build is shared among the node's buses by
+  the demand each carries. **A case whose nodes have several buses gives
+  other results; one with a single bus per node gives the same.** In a
+  2-year plan of two systems with 231 nodes and 606 buses, the energy not
+  served falls from 371 to 55 GWh, and the flow between two grids of
+  different frequency, up to 4,050 MW in the merged network, stays within
+  the 2,100 MW of the converters and the DC link that join them.
+  That plan, with quadratic losses, takes 1,784 s instead of 1,089 s, and
+  6.2 GB of memory instead of 9.0 GB: a candidate's availability profile is
+  held once for all the buses that share it.
+- **New transmission is limited per pair of nodes.** The corridors between
+  the buses of two nodes share the limit of their nodes
+  (`transference_invest_max`). Two buses of one node joined by
+  transformers have their own.
+- **Custom constraints on investments name buses.** In a run of several
+  systems, the bus of a `tech_investment`, `bat_tech_power_investment`,
+  `bat_tech_capacity_investment` or `transfer_investment` term is the
+  position in its own system's `buses`, as documented; the merge moved it
+  by the nodes of the systems before it.
 - **A unit's risk coefficient counts in every hour.** `risk_coefficient`
   is the share of the year a generator, a battery or what a technology
   builds is expected in service despite the natural hazards. It entered

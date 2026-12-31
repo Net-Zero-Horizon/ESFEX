@@ -76,28 +76,14 @@ def _area_system(name="A", outages=()):
                        from_voltage_kv=220, to_voltage_kv=110, rated_power_mva=80.0)])
 
 
-def test_the_master_sees_it_on_its_node_links():
-    def merged(interface):
-        s = _area_system().model_copy(update=dict(transmission_interfaces=[interface]))
-        master, operation, _ = Orchestrator._merge_systems(_make_esfex_config(s))
-        assert [i.lines for i in operation.transmission_interfaces] == [interface.lines]
-        return [(i.lines, i.transformers, i.limit_mw, i.reverse_mw)
-                for i in master.transmission_interfaces]
-
-    # All the AC branches between the two nodes: the link has the limits
-    every = {"a": 1, "b": -1, "t": 1}
-    assert merged(_limit(every)) == [({"node_link_0_1": 1}, {}, 120.0, 50.0)]
-    # The other way round, with the DC line, which is a link apart
-    assert merged(_limit({**{k: -v for k, v in every.items()}, "dc": -1})) == [
-        ({"node_link_0_1": -1, "node_link_dc_0_1": -1}, {}, 120.0, 50.0)]
-    # What it does not name may carry its 40 MW besides; what is inside a
-    # node (30 MW, 80 MVA) is nothing the master sees
-    assert merged(_limit({"a": 1, "b": -1})) == [({"node_link_0_1": 1}, {}, 160.0, 90.0)]
-    assert merged(_limit({**every, "in": 1}, transformers={"T": 1})) == [
-        ({"node_link_0_1": 1}, {}, 230.0, 160.0)]
-    assert merged(_limit({"in": 1})) == []
-    with pytest.raises(ValueError, match="'Tie': its branches between nodes 0 and 1 count"):
-        merged(_limit({"a": 1, "t": -1}))
+def test_the_master_sees_it_on_the_same_branches():
+    s = _area_system().model_copy(update=dict(
+        transmission_interfaces=[_limit({"a": 1, "b": -1, "in": 1}, transformers={"T": 1})]))
+    master, operation, _ = Orchestrator._merge_systems(_make_esfex_config(s))
+    assert master.transmission_interfaces == operation.transmission_interfaces
+    assert master.transmission_interfaces[0] is not operation.transmission_interfaces[0]
+    assert (master.buses, master.transmission_lines_geo, master.transformers) == (
+        operation.buses, operation.transmission_lines_geo, operation.transformers)
 
 
 def test_two_systems_with_the_same_line_ids():

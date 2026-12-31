@@ -1653,20 +1653,17 @@ class TestApplyTransferInvestments:
             f"transfer_investment_{zb}_{nb}": 30.0, f"transfer_investment_{nb}_{zb}": 30.0})
         assert expanded.transmission_lines_geo[-1].capacity_mw == pytest.approx(30.0)
 
-    def test_node_level_master_reaches_the_zone_line(self):
-        """A merged (node-level) master indexes nodes: the zone corridor maps
-        to the zone line of the bus network."""
+    def test_the_master_of_several_nodes_reaches_the_zone_line(self):
         cfg = _make_system_config(
             num_nodes=2, zones=[_make_zone()],
             buses=[BusConfig(bus_id="b0", parent_node=0, demand_fraction=1.0),
                    BusConfig(bus_id="b1", parent_node=1, demand_fraction=1.0),
                    BusConfig(bus_id="b2", parent_node=1, demand_fraction=0.0)])
-        operational, mappings = expand_config_with_zones(cfg)
-        master, _ = expand_config_with_zones(cfg.model_copy(update={"buses": []}))
-        orch = self._orchestrator(master, operational, operational.nodes.num_nodes)
-        zn, nn = mappings[0].virtual_node_idx, mappings[0].nearest_bus_parent_node
-        orch._apply_transfer_investments({f"transfer_investment_{zn}_{nn}": 25.0})
-        assert operational.transmission_lines_geo[-1].capacity_mw == pytest.approx(25.0)
+        expanded, mappings = expand_config_with_zones(cfg)
+        orch = self._orchestrator(expanded, expanded, expanded.nodes.num_nodes)
+        zb, nb = mappings[0].virtual_bus_idx, mappings[0].nearest_bus_idx
+        orch._apply_transfer_investments({f"transfer_investment_{nb}_{zb}": 25.0})
+        assert expanded.transmission_lines_geo[-1].capacity_mw == pytest.approx(25.0)
 
 
 @pytest.mark.julia

@@ -235,12 +235,26 @@ def py_to_julia_profile(arr: np.ndarray) -> Any:
     single column and stays one in Julia, where it reads as
     ``[steps × buses]``.
     """
-    from esfex.bridge.julia_setup import get_esfex_module
+    from esfex.bridge.julia_setup import get_esfex_module, get_julia
 
     if not isinstance(arr, np.ndarray):
         arr = np.array(arr, dtype=np.float64)
     ESFEX = get_esfex_module()
     col = uniform_column(arr)
+    if col is None and arr.shape[0] >= 1000:
+        # The columns that repeat (the buses of a node, the nodes of one
+        # weather cell or without a unit) cross once
+        place, column, kept = {}, [], []
+        for b in range(arr.shape[1]):
+            c = place.setdefault(arr[:, b].tobytes(), len(kept))
+            if c == len(kept):
+                kept.append(b)
+            column.append(c + 1)
+        if 1 < len(kept) < arr.shape[1]:
+            return jl_once(get_julia(), "(d, n, c) -> UnitProfile(d, Int(n), Float64[], c)")(
+                py_to_julia_matrix(arr[:, kept]), arr.shape[1], py_to_julia_int_vector(column))
+        if len(kept) == 1:
+            col = arr[:, :1]
     if col is None or arr.shape[1] == 1:
         return ESFEX.UnitProfile(py_to_julia_matrix(arr))
     return ESFEX.UnitProfile(py_to_julia_matrix(col), int(arr.shape[1]))
@@ -1201,12 +1215,20 @@ def convert_network_config(
             jl_once(jl, "push!")(jl_freq, jl_conv)
 
     # Corridors with an investment cost, limit and construction time of their
-    # own (inter-system links), by node pair: the network that invests in
-    # them, the master's, has one bus per node
+    # own (inter-system links), given by node pair
     jl_corridors = jl_once(jl, "Dict{Tuple{Int,Int},Tuple{Float64,Float64}}")()
     jl_corridor_lead = jl_once(jl, "Dict{Tuple{Int,Int},Int}")()
     corridors = getattr(config, "_corridor_invest", None) or {}
-    if corridors and num_buses == num_nodes:
+    if corridors and transmission_lines_geo:
+        # On the pairs of buses that lines join between the two nodes
+        joined = {(min(ln.from_bus, ln.to_bus), max(ln.from_bus, ln.to_bus))
+                  for ln in transmission_lines_geo
+                  if ln.from_bus is not None and ln.to_bus is not None}
+        nodes_of = {(a, b): tuple(sorted((bus_to_node[a] - 1, bus_to_node[b] - 1)))
+                    for a, b in joined}
+        corridors = {pair: corridors[nodes] for pair, nodes in nodes_of.items()
+                     if nodes in corridors}
+    if corridors:
         put = jl_once(jl, """(d, l, i, j, c, m, t) -> begin
             d[(Int(i), Int(j))] = (Float64(c), Float64(m))
             l[(Int(i), Int(j))] = Int(t)

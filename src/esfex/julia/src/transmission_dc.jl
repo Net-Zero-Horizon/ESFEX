@@ -901,8 +901,10 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
             # the DC-OPF path — the default for every UC run — did not.
             # Connection buses (bus_df = 0) get the bound at 0, which is the
             # same rule: nothing to leave unserved where there is no load.
-            limit_above!(model, vars.load_shed[i, t], max(bus_demand, 0.0),
-                         () -> "max_load_shed_dc_b$(i)_t$(t)$(sfx)")
+            # The master has no variable there (`ShedMatrix`).
+            shed = vars.load_shed[i, t]
+            shed isa VariableRef && limit_above!(model, shed, max(bus_demand, 0.0),
+                                                 () -> "max_load_shed_dc_b$(i)_t$(t)$(sfx)")
 
             # Reservoir pump power (demand side — pumping consumes electricity)
             reservoir_pump_term = AffExpr(0.0)

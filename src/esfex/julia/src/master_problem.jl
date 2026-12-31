@@ -1685,20 +1685,30 @@ function transfer_expansion_max(vars::MasterProblemVariables, from::Int, to::Int
 end
 
 """
-    transfer_invest_room(input, i, j) -> Float64
+    corridor_built(input, i, j) -> Float64
 
-MW the end at bus `i` lets the corridor between buses `i` and `j` gain over
-the master's horizon: `transference_invest_max` of bus `i`, less what the
-corridor gained in earlier years of a myopic run (`transfer_built`), at
-least 0.
+MW gained in earlier years of a myopic run (`transfer_built`) by the
+corridors that share the limit of the one between buses `i` and `j`
+(`corridor_group`).
 """
-function transfer_invest_room(input::MasterProblemInput, i::Int, j::Int)::Float64
-    return max(input.network.transference_invest_max[i] - corridor_built(input, i, j), 0.0)
+function corridor_built(input::MasterProblemInput, i::Int, j::Int)::Float64
+    group = corridor_group(input.network, i, j)
+    return sum((mw for ((a, b), mw) in input.transfer_built
+                if corridor_group(input.network, a, b) == group); init = 0.0)
 end
 
-# MW the corridor gained in earlier years of a myopic run
-corridor_built(input::MasterProblemInput, i::Int, j::Int)::Float64 =
-    get(input.transfer_built, (i, j), get(input.transfer_built, (j, i), 0.0))
+"""
+    corridor_group(network, i, j) -> Tuple{Bool, Int, Int}
+
+The corridors that share one limit: all those between the nodes of buses `i`
+and `j` (`transference_invest_max` is a limit per pair of nodes, however many
+voltage levels join them), `(true, m, n)` with the lower node first. Between
+two buses of one node, the pair alone: `(false, i, j)`.
+"""
+function corridor_group(network::NetworkConfig, i::Int, j::Int)::Tuple{Bool, Int, Int}
+    m, n = minmax(network.bus_to_node[i], network.bus_to_node[j])
+    return m == n ? (false, minmax(i, j)...) : (true, m, n)
+end
 
 """
     corridor_invest_room(input, corridors, i, j) -> Float64
@@ -1709,23 +1719,23 @@ positive. An end takes part when the two buses are joined by a branch or a
 candidate corridor (`corridors`, both orders of each pair) and the corridor
 has a line already or that end's bus allows investment (a candidate from a
 development zone allows it at the zone's end only). The corridor's room is
-the smallest `transfer_invest_room` of the ends that take part, 0 when none
+the smallest `transference_invest_max` of the ends that take part, less what
+was built in earlier years of a myopic run (`corridor_built`), 0 when none
 does: a pair of buses with a line and no room at one end has no variable.
 A corridor with a limit of its own (`corridor_invest`, an inter-system link)
-takes that one, less what it gained already, whatever its ends allow.
-Lines do not retire, so the room bounds the sum of the corridor's
-investments (`cumul_trans_*`).
+takes that one, whatever its ends allow. Lines do not retire, so the room
+bounds the sum of the investments, over the years and over the corridors
+between the same two nodes (`cumul_trans_*`).
 """
 function corridor_invest_room(input::MasterProblemInput, corridors, i::Int, j::Int)::Float64
-    own = get(input.network.corridor_invest, minmax(i, j), nothing)
-    if own !== nothing
-        (i, j) in corridors || return 0.0
-        return max(own[2] - corridor_built(input, i, j), 0.0)
-    end
-    takes_part(a, b) = a != b && (a, b) in corridors &&
-        (input.network.connections[a, b] > 0 || input.network.transference_invest_max[a] > 0)
-    rooms = [transfer_invest_room(input, a, b) for (a, b) in ((i, j), (j, i)) if takes_part(a, b)]
-    return isempty(rooms) ? 0.0 : minimum(rooms)
+    (i, j) in corridors || return 0.0
+    network = input.network
+    own = get(network.corridor_invest, minmax(i, j), nothing)
+    limits = own !== nothing ? [own[2]] :
+        [network.transference_invest_max[e] for e in (i, j) if i != j &&
+         (network.connections[i, j] > 0 || network.transference_invest_max[e] > 0)]
+    (isempty(limits) || minimum(limits) <= 0) && return 0.0
+    return max(minimum(limits) - corridor_built(input, i, j), 0.0)
 end
 
 """
@@ -2157,19 +2167,20 @@ function add_investment_constraints!(
         end
     end
 
-    # Transmission cumulative investment limit per corridor: lines do not
-    # retire, so what a corridor gains over the horizon stays within its
+    # Transmission cumulative investment limit: lines do not retire, so what
+    # the corridors between two nodes gain over the horizon stays within their
     # room (corridor_invest_room), the bound of each period's variable
-    trans_keys = Set{Tuple{Int,Int}}()
-    for y in 1:ypp:num_years
-        union!(trans_keys, keys(get(vars.transfer_investment, y, Dict{Tuple{Int,Int}, VariableRef}())))
+    builds = Dict{Tuple{Bool,Int,Int}, Vector{Tuple{Tuple{Int,Int}, VariableRef}}}()
+    for y in 1:ypp:num_years, (pair, v) in get(vars.transfer_investment, y, Dict{Tuple{Int,Int}, VariableRef}())
+        push!(get!(() -> Tuple{Tuple{Int,Int}, VariableRef}[], builds,
+                   corridor_group(input.network, pair...)), (pair, v))
     end
-    for (i, j) in sort!(collect(trans_keys))
-        inv = [vars.transfer_investment[y][(i, j)] for y in 1:ypp:num_years
-               if haskey(get(vars.transfer_investment, y, Dict{Tuple{Int,Int}, VariableRef}()), (i, j))]
-        length(inv) > 1 || continue
-        @constraint(model, sum(inv) <= upper_bound(first(inv)),
-            base_name = "cumul_trans_$(i)_$(j)")
+    for (group, members) in sort!(collect(builds); by = first)
+        length(members) > 1 || continue
+        (i, j), _ = first(members)
+        @constraint(model, sum(v for (_, v) in members) <= maximum(upper_bound(v) for (_, v) in members),
+            base_name = all(m -> first(m) == (i, j), members) ? "cumul_trans_$(i)_$(j)" :
+                        "cumul_trans_nodes_$(group[2])_$(group[3])")
     end
 
     # Converter cumulative investment limit
@@ -2459,6 +2470,14 @@ function master_systems(input::MasterProblemInput)
 end
 
 """
+    system_node(input, s) -> Int
+
+A node of system `s` (`master_systems`), whose penalties are the system's.
+"""
+system_node(input::MasterProblemInput, s::Int) =
+    input.network.bus_to_node[master_systems(input)[s].first_bus]
+
+"""
     system_day_demand(input, year_idx, start_hour, hours) -> Vector{Float64}
 
 Demand of each system (`master_systems`) over a representative day or TSAM
@@ -2687,7 +2706,8 @@ curtailment_excess_penalty(input::MasterProblemInput, n::Int = 1) =
 The system's `max_curtailment_ratio`; 1 and above is no limit.
 """
 curtailment_ratio(input::MasterProblemInput, system::SystemNodeRange) =
-    node_penalty(input, :max_curtailment_ratio, input.max_curtailment_ratio, system.first_bus)
+    node_penalty(input, :max_curtailment_ratio, input.max_curtailment_ratio,
+                 input.network.bus_to_node[system.first_bus])
 
 """
     limits_curtailment(input) -> Bool
@@ -2740,7 +2760,7 @@ function add_curtailment_limit!(model::Model, input::MasterProblemInput,
         # Some of the year's periods hold their share of the limit whatever
         # they generate: the year's other periods have the rest of it
         isempty(re[s].terms) && moved === nothing && continue
-        price = curtailment_excess_penalty(input, systems[s].first_bus)
+        price = curtailment_excess_penalty(input, system_node(input, s))
         excess = @variable(model, lower_bound = 0,
             base_name = "curtailment_excess$(tag)_s$(s)_y$(y_idx)")
         allowed = ratio * re[s] + exempt[s] + excess / smax
@@ -3101,7 +3121,7 @@ function add_re_growth_cap!(model::Model, input::MasterProblemInput, s::Int, y_i
         base_name = "re_max_increment$(tag)_s$(s)_y$(y_idx)")
     get!(() -> Dict{Tuple{Int,Int,Int}, VariableRef}(), model.ext,
          :re_cap_slack)[(scenario_idx, s, y_idx)] = over
-    add_to_expression!(cost, re_cap_penalty(input, master_systems(input)[s].first_bus) * unit, over)
+    add_to_expression!(cost, re_cap_penalty(input, system_node(input, s)) * unit, over)
     return cost
 end
 
@@ -3202,7 +3222,7 @@ function add_re_target_row!(model::Model, vars::MasterProblemVariables,
     @constraint(model, energy + slack >= required * generation,
         base_name = "re_target$(tag)_s$(s)_y$(y_idx)")
     add_to_expression!(cost,
-        re_shortfall_penalty(input, master_systems(input)[s].first_bus), slack)
+        re_shortfall_penalty(input, system_node(input, s)), slack)
     return cost
 end
 
@@ -4196,11 +4216,14 @@ function create_day_ps_vars!(
     reserve_dynamic, reserve_dynamic_loss = dynamic_reserve_variables(
         model, input.reserve_dynamic_requirement, n_nodes, hours, "$(prefix)_rd")
 
-    # Load shedding [bus, hour] (B2: indexed per-bus to match operational layout).
-    # In the master, ``buses == nodes`` (one synthetic bus per node) so n_buses == n_nodes.
-    load_shed = @variable(model,
-        [b=1:n_buses, t=1:hours],
-        lower_bound = 0, base_name = "$(prefix)_ll")
+    # Load shedding [bus, hour]: a variable only at the buses with demand in
+    # the day, 0 at the others (`ShedMatrix`)
+    has_demand = [bus_load_fraction(input.network, b) > 0 &&
+                  any(>(0), view(demand, :, input.network.bus_to_node[b])) for b in 1:n_buses]
+    shed_variables(name) = Union{VariableRef, Float64}[
+        has_demand[b] ? @variable(model, lower_bound = 0, base_name = "$(prefix)_$(name)[$b,$t]") : 0.0
+        for b in 1:n_buses, t in 1:hours]
+    load_shed = shed_variables("ll")
 
     # Inertia loss variable (only if inertia limit is configured)
     loss_of_inertia_var = if input.inertia_limit > 0
@@ -4211,14 +4234,8 @@ function create_day_ps_vars!(
     end
 
     # Sectoral loss of load variables (M2)
-    loss_of_load_sectoral = Dict{String, Matrix{VariableRef}}()
-    if !isempty(input.sectoral_criticality)
-        for (sector, _) in input.sectoral_criticality
-            loss_of_load_sectoral[sector] = @variable(model,
-                [b=1:n_buses, t=1:hours],
-                lower_bound = 0, base_name = "$(prefix)_lol_$(sector)")
-        end
-    end
+    loss_of_load_sectoral = Dict{String, ShedMatrix}(
+        sector => shed_variables("lol_$(sector)") for sector in keys(input.sectoral_criticality))
 
     # Segment variables for PWL cost decomposition (bidding curves)
     gen_seg_output = Dict{Tuple{Int,Int}, Any}()
@@ -5255,6 +5272,7 @@ function add_day_sectoral_shed_constraints!(model, ps_vars, input, demand_slice,
     (lol === nothing || isempty(lol)) && return premium
     hours = size(demand_slice, 1)
     for t in 1:hours, b in 1:input.network.num_buses
+        ps_vars.load_shed[b, t] isa VariableRef || continue   # no demand at the bus
         parent = input.network.bus_to_node[b]
         frac = input.network.buses[b].demand_fraction
         sector_shed = AffExpr(0.0)
@@ -5426,7 +5444,6 @@ function day_operational_cost(
             end
         end
 
-        # load_shed is per-bus (B2 refactor) — iterate over buses.
         for b in 1:n_buses
             add_to_expression!(cost, ps_vars.load_shed[b, t], voll(b))
         end

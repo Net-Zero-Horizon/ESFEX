@@ -1273,8 +1273,9 @@ function add_demand_constraints!(model, vars::PowerSystemVariables, input;
             is_load_bus = bus_role == "load" || bus_role == "mixed"
             bus_df = is_load_bus ? input.network.buses[b].demand_fraction : 0.0
             bus_demand_t = input.demand[t, ni] * bus_df
-            limit_above!(model, vars.load_shed[b, t], max(bus_demand_t, 0.0),
-                         () -> "max_load_shed_b$(b)_t$(t)$(sfx)")
+            shed = vars.load_shed[b, t]
+            shed isa VariableRef && limit_above!(model, shed, max(bus_demand_t, 0.0),
+                                                 () -> "max_load_shed_b$(b)_t$(t)$(sfx)")
         end
     end
 end

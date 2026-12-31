@@ -704,7 +704,7 @@ function add_benders_re_rows!(model::Model, vars::MasterProblemVariables,
             re_cap_held_energy(model, 0, s, y_idx) / unit + under >=
                 (demand / unit) * vars.re_energy_ratio[(s, y_idx)],
             base_name = "re_share_s$(s)_y$(y_idx)")
-        add_to_expression!(cost, re_cap_penalty(input, system.first_bus) * unit, under)
+        add_to_expression!(cost, re_cap_penalty(input, system_node(input, s)) * unit, under)
     end
     return cost
 end

@@ -622,6 +622,7 @@ function master_paid_slacks(model::Model, vars::MasterProblemVariables,
         labels[family] = (label, units)
         a = get!(() -> zeros(3), acc, (sc, y, family))
         for v in xs
+            v isa VariableRef || continue            # a bus without demand (`ShedMatrix`)
             x = val(v)
             (x > tol && paid(v, x)) || continue
             a[1] += x * scale
