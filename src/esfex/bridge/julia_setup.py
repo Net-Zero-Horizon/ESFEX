@@ -76,8 +76,20 @@ def get_solvers_env_path() -> Path:
 # There are two copies. The Julia that juliacall runs inside Python loads
 # one; a plain ``julia`` process, as the worker processes of Benders by day
 # are, loads another.
+#
+# Two extensions hold what the package's own cache cannot (``julia/ext``):
+# the code between Python and Julia, compiled while a small case runs from
+# Python (:mod:`esfex.bridge.precompile_case`), and the code for Gurobi's
+# types. Julia loads the first with PythonCall and the second with both.
 
 _ESFEX_PKG = 'Base.identify_package("ESFEX")'
+
+_IS_COMPILED = f"""
+let package = {_ESFEX_PKG}, name = "ESFEXPythonCallExt"
+    Base.isprecompiled(package) &&
+        Base.isprecompiled(Base.PkgId(Base.uuid5(package.uuid, name), name))
+end
+"""
 
 
 def _activate_julia_project(jl: Any, julia_path: Path) -> None:
@@ -85,6 +97,11 @@ def _activate_julia_project(jl: Any, julia_path: Path) -> None:
     the optional solvers after it on ``LOAD_PATH``."""
     # Forward slashes so Julia doesn't interpret backslashes as escapes
     jl_project = str(julia_path).replace("\\", "/")
+    # The project juliacall started with, which holds PythonCall, stays
+    # reachable: Julia compiles ESFEX's PythonCall extension against it
+    jl.seval("""let project = Base.active_project()
+        project === nothing || project in LOAD_PATH || push!(LOAD_PATH, project)
+    end""")
     jl.seval(f'using Pkg; Pkg.activate("{jl_project}")')
 
     # Stack ESFEX's optional-solvers environment on LOAD_PATH so any
@@ -97,11 +114,11 @@ def _activate_julia_project(jl: Any, julia_path: Path) -> None:
 
 
 def _package_is_compiled(jl: Any) -> Optional[bool]:
-    """Whether Julia holds the compiled ESFEX package for this session
-    (ESFEX's project must be the active one); None when Julia cannot
-    tell."""
+    """Whether Julia holds the compiled ESFEX package and its extension for
+    PythonCall for this session (ESFEX's project must be the active one);
+    None when Julia cannot tell."""
     try:
-        return bool(jl.seval(f"Base.isprecompiled({_ESFEX_PKG})"))
+        return bool(jl.seval(_IS_COMPILED))
     except Exception:
         return None
 
@@ -423,17 +440,6 @@ def initialize_julia(
         # file) instead of the bare process stderr
         jl.ESFEX.set_log_callback(_forward_julia_log)
 
-        # Pre-import optional solvers so their MOI methods live in the current
-        # world age (avoids Julia 1.12 world-age errors when ESFEX lazy-loads
-        # them via @eval import inside a function).
-        for _pkg in ("Clarabel", "Ipopt", "SCS", "GLPK", "Cbc",
-                     "SCIP", "Gurobi", "CPLEX", "Xpress"):
-            try:
-                jl.seval(f"import {_pkg}")
-                logger.debug("Pre-imported Julia solver: %s", _pkg)
-            except Exception:
-                logger.debug("Optional solver %s not available", _pkg)
-
         _julia_instance = jl
         _esfex_module = jl.ESFEX
 
@@ -457,6 +463,32 @@ def get_julia() -> Any:
     if _julia_instance is None:
         return initialize_julia()
     return _julia_instance
+
+
+def load_solver_package(solver_name: str) -> None:
+    """Load the Julia package of *solver_name* into the session.
+
+    Called before a call to ESFEX's Julia code that builds a model with that
+    solver. The package has to be loaded by then: loaded inside the call,
+    its methods are newer than the code that is running, and Julia does not
+    find them. Only the solvers a run uses are loaded: each takes up to
+    1.4 s, and SCS makes Julia discard compiled code of ESFEX.
+
+    HiGHS comes with ESFEX. A package that does not load is left to the
+    Julia side, which says how to install it.
+    """
+    from esfex.config.solver import _SOLVER_JULIA_PKG
+
+    name = solver_name.lower()
+    pkg = _SOLVER_JULIA_PKG.get(name)
+    if pkg is None or name == "highs":
+        return
+    try:
+        jl_once(get_julia(), f"import {pkg}")
+        logger.debug("Loaded the Julia solver package %s", pkg)
+    except Exception:
+        logger.debug("The Julia solver package %s did not load", pkg,
+                     exc_info=True)
 
 
 # ── Julia code the bridge needs again and again ───────────────────
@@ -666,6 +698,7 @@ def create_julia_optimizer(
     """
     jl = get_julia()
     solver = solver.lower()
+    load_solver_package(solver)
 
     return jl.seval(f"""
     ESFEX.create_optimizer(
@@ -719,7 +752,9 @@ def precompile_esfex(force: bool = False) -> None:
     in its depot (``compiled/v<version>/ESFEX``): the one of the Julia
     that juliacall runs, which the runs load, and the one of a plain
     ``julia`` process, which the worker processes of Benders by day load.
-    A copy that is compiled already is left as it is.
+    A copy that is compiled already is left as it is. The runs' copy
+    includes the extension for PythonCall, and the one for Gurobi where
+    Gurobi is installed.
 
     Args:
         force: Compile again even when Julia holds a valid copy.
@@ -745,6 +780,10 @@ def precompile_esfex(force: bool = False) -> None:
     if not installed or _package_is_compiled(jl) is not True:
         # Installs the dependencies when they are missing, and compiles
         initialize_julia()
+    if "gurobi" in list_installed_optional_solvers():
+        # Its code is in an extension, compiled when both are loaded
+        initialize_julia()
+        load_solver_package("gurobi")
     # The copy of a plain julia process: loaded there as a worker process
     # loads it, which compiles it when it is missing or stale
     _run_pkg_in_julia(jl, julia_path, compile_now if force else "import ESFEX")

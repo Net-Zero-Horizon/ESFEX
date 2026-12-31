@@ -141,7 +141,7 @@ Attributes `line_id`, `from_node`, `to_node`, `capacity_mw`; dataset `waypoints`
 
 ### system_configuration/fuel_routes/route_{i}/
 
-Attributes `route_id`, `from_node`, `to_node`, `distance_km`; dataset `waypoints` `(k, 2)` if present. Group attribute `num_routes`.
+Attributes `route_id`, `from_node`, `to_node`, `distance_km`; dataset `waypoints` `(k, 2)` if present. Group attribute `num_routes`. Only in runs with the fuel model on (`enable_primary_energy`, and fuel sources or entry points), which are the ones with fuel flows.
 
 ---
 

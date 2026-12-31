@@ -617,7 +617,8 @@ esfex precompile [--force]
 
 - Two copies are compiled, each only when it is missing or out of date: the one the runs load, and the one the worker processes of Benders by day load.
 - It runs in the Julia that `juliacall` uses, so no `julia` executable is needed on `PATH`.
-- With both copies compiled it ends in a few seconds.
+- Where Gurobi is installed, ESFEX's code for it is compiled too.
+- With everything compiled it ends in a few seconds.
 - The package is compiled again when one of its `.jl` files changes. See [Compiled package](../api/bridge-julia-setup.md#compiled-package) for what is compiled and the times measured.
 
 

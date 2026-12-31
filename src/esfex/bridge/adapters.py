@@ -61,7 +61,12 @@ from esfex.bridge.converters import (
     py_to_julia_vector,
     py_to_julia_int_vector,
 )
-from esfex.bridge.julia_setup import get_julia, get_esfex_module, jl_once
+from esfex.bridge.julia_setup import (
+    get_esfex_module,
+    get_julia,
+    jl_once,
+    load_solver_package,
+)
 from esfex.io.demand import load_availability_profile, load_inflow_profile
 from esfex.utils.fuel_infrastructure import fuel_infrastructure_by_fuel
 from esfex.utils.profiles import columnwise
@@ -2392,6 +2397,8 @@ class PowerSystemAdapter:
             jl_once(jl, "(v, a, b) -> push!(v, (Int(a), Int(b)))")(
                 jl_re_target_ranges, first + 1, last + 1)
 
+        load_solver_package(solver.name)
+
         # Create input struct using keyword constructor
         jl_input = ESFEX.PowerSystemInput(
             name=sys.name,
@@ -3793,6 +3800,8 @@ class MasterProblemAdapter:
         # master's steps (horizon hours from profile_start_hour), as the
         # dispatch folds them into availability
         jl_gen_outages, jl_bat_outages = self._outage_factors(jl, sys, gen_order, bat_order)
+
+        load_solver_package(self._solver.name)
 
         # Create input struct using keyword constructor
         jl_input = ESFEX.MasterProblemInput(
