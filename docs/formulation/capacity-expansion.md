@@ -569,10 +569,10 @@ RE targets are set per system \(\sigma\) (one global system when the configurati
 The **RE share** is one quantity everywhere in ESFEX (these targets and bounds, the Benders, stochastic and MGA masters, the myopic anchors, the dispatch's target and results, the HDF5 file and the dashboard): renewable generation over total generation, energy-weighted over the year,
 
 \[
-\text{RE share}_{\sigma,y} = \frac{E^{RE}_{\sigma,y}}{G_{\sigma,y}} \leq 1,
+\text{RE share}_{\sigma,y} = \frac{E^{RE}_{\sigma,y}}{G_{\sigma,y} + I_{\sigma,y}},
 \]
 
-with renewable meaning a generator or technology of type `Renewable` (`is_renewable_unit`) and \(G_{\sigma,y}\) the output of all of them. Battery discharge is neither (a battery may charge from fossil units). 100 % means no fossil generation; total generation includes the energy later lost in lines and storage, so a 100 % target asks for no fossil generation at all. Earlier versions measured the master's share on demand (renewable energy used over demand), which passed 100 % while fossil units still ran (102–105 % in one case), and the dispatch's annual share was the unweighted mean of its windows' shares.
+with renewable meaning a generator or technology of type `Renewable` (`is_renewable_unit`) and \(G_{\sigma,y}\) the output of all of them. \(I_{\sigma,y}\) is what the system takes from the other systems of the run less what it sends them, 0 for a system on its own, whose share is then at most 1: renewable energy counts where it is generated and trade alone does not move the share, as in the renewable share of electricity Eurostat reports (gross generation plus imports less exports). A system that exports more than its fossil generation passes 100 %, and one that imports more than it exports stays below. Over all the systems \(\sum_\sigma I_{\sigma,y} = 0\). Earlier versions left \(I\) out, so importing relaxed a system\'s target, whatever the import was made from. Battery discharge is neither (a battery may charge from fossil units). 100 % means no fossil generation; total generation includes the energy later lost in lines and storage, so a 100 % target asks for no fossil generation at all. Earlier versions measured the master's share on demand (renewable energy used over demand), which passed 100 % while fossil units still ran (102–105 % in one case), and the dispatch's annual share was the unweighted mean of its windows' shares.
 
 **RE-1: The years with a target.** The configuration declares a share \(\rho^{target}_{\sigma,y}\) for the calendar years \(\mathcal{Y}^{re}_\sigma\) it names (`target_re_penetration_by_year`) or, when it names none, for the last planned year \(Y\) (`target_re_penetration`). Under perfect foresight only those years are asked for it, and the plan chooses the shares of the others knowing the targets ahead:
 
@@ -594,17 +594,17 @@ Earlier versions asked for the straight line in every year under perfect foresig
 
 Without a target and without a minimum increment (\(\rho^{target} = 0\), \(\Delta\rho^{min} = 0\)) nothing is asked of the share in any year. RE-2 is not built in a year that asks nothing. RE-2 is one row per system and year over every generation variable of the year, so a row that asks nothing is left out, as a policy that is switched off.
 
-**RE-2: RE target** (annual, soft, `re_target_s{σ}_y{y}`). The renewable generation of system \(\sigma\) over the year, from its representative days (or TSAM periods) scaled to the year as their cost is, plus the energy missing, covers the required share of its total generation scaled the same way: the year's target (RE-1, RE-1m) or, with a minimum increment, the floor \(F_{\sigma,y}\) of RE-3, whichever is higher:
+**RE-2: RE target** (annual, soft, `re_target_s{σ}_y{y}`). The renewable generation of system \(\sigma\) over the year, from its representative days (or TSAM periods) scaled to the year as their cost is, plus the energy missing, covers the required share of its total generation and net imports scaled the same way: the year's target (RE-1, RE-1m) or, with a minimum increment, the floor \(F_{\sigma,y}\) of RE-3, whichever is higher:
 
 \[
-E^{RE}_{\sigma,y} + s^{re}_{\sigma,y} \geq \max\!\big(\rho^{ask}_{\sigma,y},\, F_{\sigma,y}\big) \, G_{\sigma,y} \tag{RE-2}
+E^{RE}_{\sigma,y} + s^{re}_{\sigma,y} \geq \max\!\big(\rho^{ask}_{\sigma,y},\, F_{\sigma,y}\big) \, \big(G_{\sigma,y} + I_{\sigma,y}\big) \tag{RE-2}
 \]
 
 \[
 E^{RE}_{\sigma,y} = \sum_{d} w_d \sum_{t} \Big( \sum_{g \in \mathcal{G}_{RE}} \sum_{n \in \sigma} P^{day}_{g,n,t} + \sum_{k \in \mathcal{K}_{RE}} \sum_{n \in \sigma} P^{tech}_{k,n,t} \Big), \qquad G_{\sigma,y}: \text{ the same over all } g \in \mathcal{G},\ k \in \mathcal{K}, \qquad D_{\sigma,y} = \sum_d w_d \sum_t \sum_{n \in \sigma} D_{n,t}
 \]
 
-with \(w_d = \Delta t \, \omega_d\) for a representative or critical day (\(\omega_d = (H_{year}/24)/D_r\) without critical days) and \(\Delta t \, w_p\) for a TSAM period, and \(D_{n,t}\) a bus's share (`demand_fraction`) of its node's demand with the year's growth (`system_day_renewable`, `system_day_generation`, `system_day_demand`). Battery discharge does not count, as in the dispatch. RE-2 is linear: the target is data. The shortfall \(s^{re}_{\sigma,y}\) (MWh/year) is charged at \(c^{fre}\) in the year's operating cost and discounted like it; in a stochastic master each scenario has its own shortfall, priced with its `penalty_fre_penetration` multiplier and weighted by its probability. The target is a planning target: a day rich in sun or wind may make up for a poor one, as over a dispatch window. Each system of a merged run has its own target and its own slack. Earlier versions held the target on every representative day (its shortfall at the same \(c^{fre}\) per MWh), so a day's surplus could not make up for another's, plus a yearly ratio with a fraction-valued slack that never bound.
+with \(w_d = \Delta t \, \omega_d\) for a representative or critical day (\(\omega_d = (H_{year}/24)/D_r\) without critical days) and \(\Delta t \, w_p\) for a TSAM period, and \(D_{n,t}\) a bus's share (`demand_fraction`) of its node's demand with the year's growth (`system_day_renewable`, `system_day_generation`, `system_day_demand`). \(I_{\sigma,y} = \sum_d w_d \sum_t \big( \sum_{\ell \in \text{into } \sigma} f_{\ell,t} - \sum_{\ell \in \text{out of } \sigma} f_{\ell,t} \big)\) over the branches that join \(\sigma\) to another system (`system_net_imports`), with the flow in the middle of the branch: each system bears the loss at its own end. Battery discharge does not count, as in the dispatch. RE-2 is linear: the target is data. The shortfall \(s^{re}_{\sigma,y}\) (MWh/year) is charged at \(c^{fre}\) in the year's operating cost and discounted like it; in a stochastic master each scenario has its own shortfall, priced with its `penalty_fre_penetration` multiplier and weighted by its probability. The target is a planning target: a day rich in sun or wind may make up for a poor one, as over a dispatch window. Each system of a merged run has its own target and its own slack. Earlier versions held the target on every representative day (its shortfall at the same \(c^{fre}\) per MWh), so a day's surplus could not make up for another's, plus a yearly ratio with a fraction-valued slack that never bound.
 
 **RE-2b: Renewable generation over demand** (`re_energy_ratio[(σ,y)]`). \(\rho_{\sigma,y}\) is the share the growth cap is measured on (RE-3b): it carries a year's renewable generation (after curtailment) to the next year's cap and, in Benders, from the subproblems of one year to those of the next (BEN-RE):
 
@@ -614,7 +614,7 @@ with \(w_d = \Delta t \, \omega_d\) for a representative or critical day (\(\ome
 
 In a master with representative days or TSAM periods \(\rho_{\sigma,y}\) is this expression of the day variables, not a variable with a defining row: the row \(\rho_{\sigma,y} D_{\sigma,y} = E^{RE}_{\sigma,y}\) put the year's demand (MWh, about \(2 \times 10^7\) in one case) in the matrix next to the day weights, the widest coefficient range of the master. In the Benders master, which has no days, it is a variable.
 
-It is not the RE share of RE-2 (that is \(E^{RE}/G\), a ratio of two decisions) and has no upper bound. In a stochastic master it is the probability-weighted generation over the weighted demand. The reported share (`re_penetration_by_year`, §12) is the achieved \(E^{RE}/G\), probability-weighted in a stochastic master; \(\rho\) itself is reported as `re_demand_share_by_system`.
+It is not the RE share of RE-2 (that is \(E^{RE}/(G + I)\), a ratio of two decisions) and has no upper bound. In a stochastic master it is the probability-weighted generation over the weighted demand. The reported share (`re_penetration_by_year`, §12) is the achieved \(E^{RE}/(G + I)\), probability-weighted in a stochastic master; \(\rho\) itself is reported as `re_demand_share_by_system`.
 
 **RE-3: RE increment bounds.** The minimum increment sets a floor that the share must reach or pay the shortfall of RE-2 for, a straight line from the initial share (clamped to \([0, 1]\)) that stops at \(\bar\rho_\sigma\), the highest share the system declares for the first planned year or later, or at 100 % when it declares none:
 
@@ -825,7 +825,7 @@ The flows follow the DC power flow of the dispatch (Kirchhoff's voltage law DC-2
 
 #### 8.3.5 Renewable Energy of the Day
 
-Each representative day adds its renewable and total generation and its demand per system, scaled to the year, to \(E^{RE}_{\sigma,y}\), \(G_{\sigma,y}\) and \(D_{\sigma,y}\) of the annual target RE-2 (`system_day_renewable`, `system_day_generation`, `system_day_demand`). There is no per-day RE constraint.
+Each representative day adds its renewable and total generation, its net imports and its demand per system, scaled to the year, to \(E^{RE}_{\sigma,y}\), \(G_{\sigma,y}\), \(I_{\sigma,y}\) and \(D_{\sigma,y}\) of the annual target RE-2 (`system_day_renewable`, `system_day_generation`, `system_net_imports`, `system_day_demand`). There is no per-day RE constraint.
 
 #### 8.3.6 Annual Curtailment Limit
 
@@ -1208,7 +1208,7 @@ What a subproblem reads of the master is a **copy variable**, named `copy_` and 
 
 | Annual row | Row of day \(d\) | Shares |
 |-----------|------------------|--------|
-| RE target or floor, RE-2 (`re_target_s{σ}_y{y}`) | \(E^{RE}_{\sigma,y,d} + s^{re}_{\sigma,y,d} + b^{re}_{\sigma,y,d} \geq k_{\sigma,y}\, G_{\sigma,y,d}\) | `day_share_re_target_s{σ}_y{y}_d{d}`, free, \(\sum_d b^{re} = 0\) |
+| RE target or floor, RE-2 (`re_target_s{σ}_y{y}`) | \(E^{RE}_{\sigma,y,d} + s^{re}_{\sigma,y,d} + b^{re}_{\sigma,y,d} \geq k_{\sigma,y}\, (G_{\sigma,y,d} + I_{\sigma,y,d})\) | `day_share_re_target_s{σ}_y{y}_d{d}`, free, \(\sum_d b^{re} = 0\) |
 | Growth cap, RE-3b (`re_max_increment_s{σ}_y{y}`) | \(E^{RE}_{\sigma,y,d} - s^{grow}_{\sigma,y,d} \leq (\rho_{\sigma,y-1} + \Delta\rho^{max})\, D_{\sigma,y,d} + b^{cap}_{\sigma,y,d}\) (year 1: \(\rho^0_\sigma\)) | `day_share_re_cap_…`, free, \(\sum_d b^{cap} = 0\) |
 | RE share across years, BEN-RE (`re_share_s{σ}_y{y}`) | \(E^{RE}_{\sigma,y,d} + u_{\sigma,y,d} + b^{\rho}_{\sigma,y,d} \geq \rho_{\sigma,y}\, D_{\sigma,y,d}\) | `day_share_re_share_…`, free, \(\sum_d b^{\rho} = 0\) |
 | Curtailment limit, CURT-1 (`max_curtailment_s{σ}_y{y}`) | the day's curtailment \(\leq \bar{\kappa}\) × the day's renewable output + the day's part of RE-3c + \(Z_{\sigma,y,d} + b^{cu}_{\sigma,y,d}\) | `day_share_curtailment_…`, free, \(\sum_d b^{cu} = 0\) |
@@ -1274,7 +1274,7 @@ After optimization, the following quantities are extracted into a `MasterProblem
 | `cumulative_gen_capacity`, `cumulative_bat_capacity`, `cumulative_bat_power` | Capacity of existing units per year (CUM-1, CUM-2) |
 | `cumulative_tech_capacity`, `cumulative_bat_tech_power`, `cumulative_bat_tech_capacity` | Cumulative technology capacity per year (CUM-1b, CUM-3) |
 | `re_demand_share_by_system` | Each system's renewable generation over its demand per year, \(\rho_{\sigma,y}\) (RE-2b), the share the growth cap is measured on; a myopic year's cap starts from the year before's |
-| `re_penetration_by_year`, `re_penetration_by_system` | Achieved RE share \(E^{RE}_{\sigma,y}/G_{\sigma,y}\) (RE-2) per year, all systems together, and per system; the expected value over the scenarios in a stochastic master, the subproblems' in Benders. It was the credited ratio \(\rho\) |
+| `re_penetration_by_year`, `re_penetration_by_system` | Achieved RE share \(E^{RE}_{\sigma,y}/(G_{\sigma,y} + I_{\sigma,y})\) (RE-2) per year, all systems together, and per system; the expected value over the scenarios in a stochastic master, the subproblems' in Benders. It was the credited ratio \(\rho\) |
 | `annuity_cost_by_year` | Investment annuities paid in each year (\$, undiscounted, base costs and discount rate): what OBJ-2 charges before discounting |
 | `annuity_streams` | The annuity streams behind `annuity_cost_by_year`: (build year, life, annuity per year), summed over the builds of a year with the same life; each is paid in its `annuity_years`. The myopic runner adds the streams of earlier years' builds to each year's reported cost |
 | `total_investment_by_year`, `total_operational_cost_by_year` | Investment (undiscounted overnight cost of every build of the year: technologies, battery technologies, transmission, converters, reservoirs, fuel storage, routes and electrolyzers; what the budget limits, not what the objective charges) and operating cost per year (\$, undiscounted: the representative days or TSAM periods scaled to the year, CO2-budget violations and the RE-target shortfall included; the expected value over the scenarios in a stochastic master; the subproblems' cost in Benders). The annual cost of the assets in service (fixed O&M, life extension, decommissioning) is in neither |

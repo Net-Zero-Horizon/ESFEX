@@ -1127,7 +1127,9 @@ def re_share(renewable_generation: float, total_generation: float) -> float:
     generation), energy-weighted over whatever the two sums cover (a window,
     a year, several years). Renewable means a unit of type "Renewable"
     (Julia ``is_renewable_unit``); battery discharge is neither. 100 % means
-    no fossil generation."""
+    no fossil generation. The share of one system of several counts its net
+    imports with its generation (Julia ``system_net_imports``); over all of
+    them they add up to zero."""
     total = float(total_generation)
     return float(renewable_generation) / total if total > 0 else 0.0
 

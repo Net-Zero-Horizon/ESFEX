@@ -910,7 +910,9 @@ HDF5): a generator or candidate technology of type "Renewable" (wind, solar,
 hydro, biomass… as the case declares them). Battery discharge never counts,
 as renewable or as generation: a battery may charge from fossil units. The
 RE share is renewable generation over total generation (all generators and
-technologies), so 100 % means no fossil generation.
+technologies) and, for a system linked to others, what it takes from them
+less what it sends (`system_net_imports`). 100 % means no fossil generation
+in a system on its own.
 """
 is_renewable_unit(unit) = unit.type == "Renewable"
 
@@ -1121,7 +1123,7 @@ end
 System targets and constraints.
 
 # Fields
-- `re_penetration_target::Float64`: RE share target (fraction 0-1 of the total generation that is renewable, `is_renewable_unit`)
+- `re_penetration_target::Float64`: RE share target (fraction 0-1 of the total generation, and of the net imports from other systems, that is renewable, `is_renewable_unit`)
 - `co2_budget::Float64`: CO2 budget (tonnes)
 - `inertia_limit::Float64`: Minimum system inertia (MWs)
 """
@@ -3409,7 +3411,7 @@ Container for Master Problem decision variables.
   demand (`define_re_share!`; in the Benders master the value it gives the
   representative days), the link from one year to the next year's growth
   cap (`add_re_growth_cap!`). NOT the RE share, which is renewable over
-  total generation (`master_re_shares`); no upper bound
+  total generation and net imports (`master_re_shares`); no upper bound
 
 # Operational Variables (per representative day)
 - `operational_subproblems`: Dict mapping (year, day) to PowerSystem models

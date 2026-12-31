@@ -249,6 +249,39 @@ function pair_flow(vars::PowerSystemVariables, i::Int, j::Int, t::Int)
     return e
 end
 
+"""
+    system_net_imports(vars::PowerSystemVariables, system_of::Vector{Int}, n::Int, steps)
+        -> Vector
+
+What each of `n` systems takes from the others less what it sends them over
+`steps` (MW × steps), with `system_of` the system of each bus (0: none): the
+flows of the branches that join buses of two systems. The flow is the one in
+the middle of the branch, so each system bears the loss at its own end and
+the net imports of all the systems add up to zero. An expression per system,
+0 without such a branch; not linear in the AC formulations that are not.
+"""
+function system_net_imports(vars::PowerSystemVariables, system_of::Vector{Int}, n::Int, steps)
+    out = Any[AffExpr(0.0) for _ in 1:n]
+    ac = vars.acopf_vars
+    ends = ac === nothing ? [(ℓ, pair) for (pair, ls) in vars.pair_lines for ℓ in ls] :
+           collect(enumerate(ac.net.ends))
+    ties = sort!([(ℓ, i, j) for (ℓ, (i, j)) in ends if system_of[i] != system_of[j]])
+    isempty(ties) && return out
+    flow = ac === nothing ? vars.power_flow_by_line :
+           acopf_branch_flows(ac.net, ac, parse_acopf_formulation(ac.formulation))
+    linear = Union{Real, VariableRef, AffExpr}
+    for (ℓ, i, j) in ties, (b, sgn) in ((i, -1.0), (j, 1.0))
+        s = system_of[b]
+        s > 0 || continue
+        for t in steps
+            f = flow[ℓ][t]
+            out[s] = out[s] isa AffExpr && f isa linear ?
+                add_to_expression!(out[s], sgn, f) : out[s] + sgn * f
+        end
+    end
+    return out
+end
+
 # Per solver: the parameter that makes a re-solve ignore the previous basis,
 # its value, and the LP method parameter with its simplex values (for which
 # the previous basis is the method's own warm start)
