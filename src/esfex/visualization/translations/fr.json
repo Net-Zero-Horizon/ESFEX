@@ -718,6 +718,8 @@
     "degradation_rate": "Taux de dégradation :",
     "eff_at_rated": "Rendement à la puissance nominale :",
     "eff_at_min": "Rendement au minimum :",
+    "reservable": "Fournit des réserves :",
+    "reservable_tooltip": "La marge de ce que le maître construit compte pour la réserve statique et dynamique. Les technologies solaires, éoliennes, océaniques et hydrauliques ne fournissent aucune réserve quelle que soit cette case.",
     "inter_period_linking": "Lier entre périodes :",
     "inter_period_linking_tooltip": "Quand le maître lie le stockage entre les périodes TSAM, le niveau des batteries qu'elle construit parcourt tous les jours de l'année. Désactivé : chaque période se referme sur elle-même et le maître est plus petit et plus rapide.",
     "n_selected": "{n} technologies sélectionnées",

@@ -718,6 +718,8 @@
     "degradation_rate": "Taxa de degradação:",
     "eff_at_rated": "Eficiência à potência nominal:",
     "eff_at_min": "Eficiência no mínimo:",
+    "reservable": "Fornece reservas:",
+    "reservable_tooltip": "A margem do que o mestre constrói conta para a reserva estática e dinâmica. As tecnologias solares, eólicas, oceânicas e hídricas não fornecem reserva seja qual for o estado desta caixa.",
     "inter_period_linking": "Ligar entre períodos:",
     "inter_period_linking_tooltip": "Quando o mestre liga o armazenamento entre os períodos TSAM, o nível das baterias que constrói percorre todos os dias do ano. Desativado: cada período fecha sobre si mesmo e o mestre é menor e mais rápido.",
     "n_selected": "{n} tecnologias selecionadas",

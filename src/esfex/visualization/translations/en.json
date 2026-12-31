@@ -718,6 +718,8 @@
     "degradation_rate": "Degradation Rate:",
     "eff_at_rated": "Efficiency at Rated:",
     "eff_at_min": "Efficiency at Min:",
+    "reservable": "Provides reserves:",
+    "reservable_tooltip": "The headroom of what the master builds counts towards the static and dynamic reserve. Solar, wind, ocean and hydro technologies hold no reserve whatever this box says.",
     "inter_period_linking": "Link across periods:",
     "inter_period_linking_tooltip": "When the master links storage across the TSAM periods, the level of the batteries it builds runs through every day of the year. Off: each period closes on itself, which makes a smaller, faster master.",
     "n_selected": "{n} technologies selected",

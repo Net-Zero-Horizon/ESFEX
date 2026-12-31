@@ -1774,8 +1774,9 @@ def _system_to_gui_state(sys: SystemConfig,
 
     # The technology or battery technology each catalog entry stands for: the
     # one of its id, else the one of its name
-    for attr, copied in (("technologies", ("lead_time",)),
-                         ("battery_technologies", ("lead_time", "inter_period_linking"))):
+    for attr, copied in (("technologies", ("lead_time", "reservable")),
+                         ("battery_technologies",
+                          ("lead_time", "inter_period_linking", "reservable"))):
         entries = getattr(sys, attr, None) or {}
         key_by_name = {entry.name.strip().lower(): key for key, entry in entries.items()
                        if key not in technologies}
@@ -4165,6 +4166,9 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                 if isinstance(entry, dict) and (tech.lead_time or "lead_time" in entry):
                     entry["lead_time"] = tech.lead_time
             bt = opt_bt.get(tech.battery_tech_key)
+            entry = bt if tech.battery_tech_key else opt_techs.get(tech.tech_key)
+            if isinstance(entry, dict):
+                entry["reservable"] = tech.reservable
             if isinstance(bt, dict) and (
                     not tech.inter_period_linking or "inter_period_linking" in bt):
                 bt["inter_period_linking"] = tech.inter_period_linking

@@ -449,6 +449,7 @@ Technology catalogue entries (Element Tree: right-click **Technologies > Add Tec
 | | Construction Time | Only for an entry of the system's `technologies` or `battery_technologies` (same key, or same name): years of construction before what the master builds enters service (`lead_time`, 0 by default) |
 | | Degradation Rate | Annual degradation (fraction) |
 | | Efficiency at Rated / Efficiency at Min | Conversion efficiencies |
+| | Provides reserves | Only for an entry of the system's `technologies` or `battery_technologies` (same key, or same name): whether what the master builds of it holds reserve (`reservable`). A solar, wind, ocean or hydro technology holds none whatever the box says |
 | | Link across periods | Only for an entry of the system's `battery_technologies` (same key, or same name): whether the level of the batteries it builds links the TSAM periods in the master |
 | | Delete Technology | Deletes the entry after a confirmation |
 

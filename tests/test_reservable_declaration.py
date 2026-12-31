@@ -10,7 +10,7 @@ sun, wind and ocean, true for every other unit. A file's own value is kept.
 
 The Studio had the "Provides reserves" check box only in the battery form:
 a generator's value could be changed only in the YAML. The generator form
-has it now.
+has it now. The candidate technologies had both defects too.
 """
 
 import sys
@@ -106,7 +106,9 @@ def test_saved_project_declares_the_class_and_keeps_the_files_value(tmp_path):
     written with their class's value."""
     pytest.importorskip("PySide6")
     from esfex.visualization.data.serializer import (
-        config_to_global_settings, config_to_gui_states, gui_state_to_yaml,
+        config_to_global_settings,
+        config_to_gui_states,
+        gui_state_to_yaml,
     )
 
     raw = yaml.safe_load(FIXTURE.read_text(encoding="utf-8"))
@@ -171,3 +173,121 @@ def test_generator_form_edits_reservable(qapp):
     assert [gens[pv].reservable, gens[gas].reservable] == [False, False]
     form._reservable.setCheckState(Qt.Checked)
     assert [gens[pv].reservable, gens[gas].reservable] == [True, True]
+
+
+# ── Candidate technologies ──────────────────────────────────────────────
+# A technology whose file did not say ``reservable`` was reservable, solar and
+# wind included, and the technology form could not change it.
+
+
+def _candidate(name, unit_type, fuel, **kw):
+    from esfex.config.schema import TechnologyConfig
+
+    return TechnologyConfig(name=name, type=unit_type, fuel=fuel, lifetime=25,
+                            invest_cost=[1.0e6], invest_max_power=[100.0],
+                            eff_at_rated=[0.5], degradation_rate=[0.0], **kw)
+
+
+@pytest.mark.parametrize("unit_type,fuel,declared", CASES)
+def test_a_technology_declares_what_the_model_gives_it(unit_type, fuel, declared):
+    # A technology has no reservoir: hydro is a variable renewable there
+    declared = declared and fuel not in ("Water", "Hydro")
+    assert _candidate("T", unit_type, fuel).reservable is declared
+    assert _candidate("T", unit_type, fuel).reservable is not is_variable_renewable(unit_type, fuel)
+    for given in (True, False):
+        assert _candidate("T", unit_type, fuel, reservable=given).reservable is given
+
+
+def _island(technologies, battery_technologies=None):
+    from test_runner import _make_esfex_config, _make_generator
+    from test_zones import _make_battery_technology, _make_system_config
+
+    li = _make_battery_technology("Li", 1)
+    return _make_esfex_config(_make_system_config(
+        num_nodes=1, coords=[(21.0, -80.0)], technologies=technologies,
+        battery_technologies={"li": li, **(battery_technologies or {})},
+        generators={"gas": _make_generator("Gas", "Non-renewable", "Gas", [100.0])}))
+
+
+def test_the_studio_keeps_and_edits_the_technologies_declaration(tmp_path, qapp):
+    from esfex.visualization.data.serializer import (
+        config_to_global_settings,
+        config_to_gui_states,
+        gui_state_to_yaml,
+    )
+
+    def resave(cfg, edit=lambda techs: None):
+        states = config_to_gui_states(cfg)
+        (state,) = states.values()
+        edit({t.name: t for t in state.technologies.values()})
+        out = tmp_path / "s.yaml"
+        gui_state_to_yaml(states, cfg, out, global_settings=config_to_global_settings(cfg))
+        (raw,) = yaml.safe_load(out.read_text(encoding="utf-8"))["systems"].values()
+        return load_config(out), {k: t["reservable"] for k, t in
+                                  [*raw["technologies"].items(),
+                                   *raw["battery_technologies"].items()]}
+
+    cfg, saved = resave(_island({
+        "pv": _candidate("PV", "Renewable", "Sun"),
+        "gas_new": _candidate("Gas CC", "Non-renewable", "Gas"),
+        "old_wind": _candidate("Wind", "Renewable", "Wind", reservable=True)}))
+    # The file's own value stays
+    assert saved == {"pv": False, "gas_new": True, "old_wind": True, "li": True}
+
+    def edit(techs):
+        techs["Gas CC"].reservable = techs["Li"].reservable = techs["Wind"].reservable = False
+
+    assert resave(cfg, edit)[1] == {"pv": False, "gas_new": False, "old_wind": False,
+                                    "li": False}
+
+
+def test_a_technology_and_a_battery_technology_of_one_name_keep_their_own(tmp_path, qapp):
+    """One catalog entry stands for both: it shows and writes the battery's."""
+    from esfex.visualization.data.serializer import (
+        config_to_global_settings,
+        config_to_gui_states,
+        gui_state_to_yaml,
+    )
+
+    cfg = _island({"li": _candidate("Li", "Non-renewable", "Gas", reservable=False)})
+    states = config_to_gui_states(cfg)
+    out = tmp_path / "s.yaml"
+    gui_state_to_yaml(states, cfg, out, global_settings=config_to_global_settings(cfg))
+    (system,) = load_config(out).systems.values()
+    assert system.technologies["li"].reservable is False
+    assert system.battery_technologies["li"].reservable is True
+
+
+def test_the_technology_form_edits_what_the_master_can_build(qapp):
+    from PySide6.QtCore import Qt
+
+    from esfex.visualization.data.gui_model import GuiModel
+    from esfex.visualization.panels.technology_form import TechnologyForm
+
+    model = GuiModel()
+    gas = model.add_technology("Gas CC", "Non-renewable", tech_key="gas")
+    pv = model.add_technology("PV", "Renewable", tech_key="pv", reservable=False)
+    li = model.add_technology("Li", "Storage", battery_tech_key="li")
+    other = model.add_technology("Other", "Renewable")
+    form, techs = TechnologyForm(model), model.state.technologies
+
+    def shown(*ids):
+        form.load_element(ids[0]) if len(ids) == 1 else form.load_elements(list(ids))
+        return form._ops_layout.isRowVisible(form._reservable)
+
+    assert shown(gas) and shown(li) and shown(gas, pv)
+    assert not shown(other) and not shown(gas, other)
+    form.load_element(pv)
+    assert not form._reservable.isChecked()
+    form.load_element(gas)
+    assert form._reservable.isChecked()
+    form._reservable.setChecked(False)
+    assert [techs[i].reservable for i in (gas, pv, li)] == [False, False, True]
+    # Two that differ keep their own until the box is set
+    form.load_elements([gas, li])
+    assert form._reservable.checkState() == Qt.PartiallyChecked
+    form._degradation_rate.setValue(0.01)
+    form._on_changed()
+    assert [techs[i].reservable for i in (gas, li)] == [False, True]
+    form._reservable.setCheckState(Qt.Checked)
+    assert [techs[i].reservable for i in (gas, li)] == [True, True]

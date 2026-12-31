@@ -274,6 +274,10 @@ Per-release notes are also published on the
   had the "Provides reserves" check box only in the battery form; a
   generator's `reservable` could be changed only in the YAML. The generator
   form has the box now, also with several generators selected.
+- **The technology form declares whether what the master builds holds
+  reserve.** The `reservable` of a candidate technology or battery
+  technology could be changed only in the YAML. The form has the "Provides
+  reserves" box now, for the entries the master can build.
 
 ### Changed
 
@@ -434,6 +438,13 @@ Per-release notes are also published on the
   puts the name of the system before the name of each unit, and
   `cascade_downstream` kept the name as written, so no unit matched it and
   the lower reservoir got no water from the upper one, without a warning.
+- **A candidate technology declares its reserve by its class.** A technology
+  whose file did not say `reservable`, and every one the PyPSA and OSeMOSYS
+  importers created, was saved as `reservable: true`, solar and wind
+  included. It is now `false` for a variable renewable (sun, wind, ocean,
+  water) and `true` for the others. No result changes: the model gives a
+  variable renewable no reserve whatever its file says. A value written in
+  the file is kept.
 
 ## [0.5.0] — 2026-12-27
 
