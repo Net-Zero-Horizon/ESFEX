@@ -236,6 +236,14 @@ Per-release notes are also published on the
 
 ### Added
 
+- **Renewable targets by year.** `target_re_penetration_by_year` names the
+  calendar years that have a renewable target and its share, as
+  `{2030: 0.4, 2050: 1.0}`, in place of `target_re_penetration` in the last
+  planned year. In the Studio's system settings it is the field Targets by
+  Year. The OSeMOSYS importer writes there each year's
+  `REMinProductionTarget`; it kept only the last year's. The run warns when
+  none of the named years is planned.
+
 - **Each reserve of a system has its switch.** Two settings of the
   system, in the YAML and in the Studio's system settings:
   `operating_reserve` (Operating Reserve), on by default, and
@@ -255,6 +263,24 @@ Per-release notes are also published on the
   form has the box now, also with several generators selected.
 
 ### Changed
+
+- **Perfect foresight asks for the renewable target only in its years.**
+  The master drew a straight line from the initial share to
+  `target_re_penetration` and asked every year for its point on it, a yearly
+  policy no configuration had declared, which knew nothing of what can be
+  built or paid for that early. It now asks for the target in the last
+  planned year, or in the years of `target_re_penetration_by_year`, and
+  chooses the share of the others, within `max_annual_increment`. The
+  dispatch of a year without a target has none, and the results give 0 as
+  its `master_re_target`. **A perfect-foresight plan with a target gives
+  another result; to ask for yearly shares, name each year.** The floor of
+  `min_annual_increment` still holds every year. Myopic plans keep the line,
+  now through each named year, because a one-year master does not see the
+  targets ahead: with one target in the last year their path is the same as
+  before. In a 26-year plan of a 136-node case with a 100 % target in the
+  last year, a shortfall priced at the value of lost load and five modelled
+  days a year, the line made the objective 6.4 % higher than the target in
+  the last year alone, for 2.6 % less fossil generation over the horizon.
 
 - **The plan has no firm-capacity rule unless the system asks for it.** The
   master required, in every plan, firm capacity for each node's peak

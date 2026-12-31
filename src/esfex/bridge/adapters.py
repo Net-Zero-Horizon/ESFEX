@@ -3153,8 +3153,9 @@ class MasterProblemAdapter:
         # first_bus_1indexed, num_buses, initial_re[, target_re, min_inc,
         # max_inc]); without the last three the system takes the arguments'
         system_node_ranges: Optional[List[tuple]] = None,
-        # RE targets {(system_1idx, year_1idx): share} replacing the RE-1
-        # trajectory (myopic mode: each year's target from the full horizon)
+        # RE targets {(system_1idx, year_1idx): share} in place of
+        # target_re_penetration in the last year (the runner's
+        # _re_target_paths: declared years, or a myopic year's path)
         re_target_override: Optional[dict] = None,
         # Actual RE share per system (1-based order of system_node_ranges, or
         # one value) the year before the first modelled year, from which the
@@ -3220,12 +3221,13 @@ class MasterProblemAdapter:
                 overnight investment) or "total" (that investment plus the
                 money the year spends on operation, no penalties and no
                 CO2 price; ``budget_operating_cost``)
-            target_re_penetration: Target RE penetration ratio
+            target_re_penetration: Target RE penetration ratio of the last year
             initial_re_penetration: Initial RE penetration ratio
             min_re_increment: Minimum annual RE penetration increment
             max_re_increment: Maximum annual RE penetration increment
             re_target_override: RE targets {(system, year): share}, both
-                1-based, that replace the RE-1 trajectory (myopic mode)
+                1-based, in place of ``target_re_penetration`` in the last
+                year (0: none that year)
             re_share_anchor: renewable generation over demand per system the
                 year before the first modelled year, from which
                 max_re_increment caps the growth (myopic mode: what the

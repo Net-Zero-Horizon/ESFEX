@@ -1866,3 +1866,16 @@ class TestMaxAnnualSystemCostDescription:
         assert "dispatch" in desc and "investment_budget_violation" in desc
         desc = SystemConfig.model_fields["max_annual_increment"].description
         assert desc and "dispatch" in desc and "curtailed" in desc
+
+
+def test_re_targets_by_year():
+    """Calendar years, also as the text a JSON key is, with shares in 0-1."""
+    def base(**keys):
+        return SystemConfig(**{**_system_minimal(), **keys})
+
+    assert base().target_re_penetration_by_year == {}
+    s = base(target_re_penetration_by_year={"2030": 0.4, 2050: 1})
+    assert s.target_re_penetration_by_year == {2030: 0.4, 2050: 1.0}
+    for wrong in ({2030: 1.2}, {2030: -0.1}, {"soon": 0.4}):
+        with pytest.raises(ValidationError):
+            base(target_re_penetration_by_year=wrong)

@@ -1109,27 +1109,62 @@ YEAR_TOTALS = frozenset({"investments", "retirements", "cost_breakdown",
 
 
 
-def re_target_trajectory(initial: float, target: float, num_years: int,
+def re_target_positions(target: float, by_year: Optional[dict[int, float]],
+                        years: list[int]) -> dict[int, float]:
+    """The renewable shares a system's configuration asks for, by the
+    position of their year in the plan (1 = the first of *years*): those of
+    ``target_re_penetration_by_year`` or, without any,
+    ``target_re_penetration`` in the last year. A year before the plan is
+    left out. One after it keeps its position, past the plan's length: a
+    myopic path heads for it, and no year of the plan is asked for it."""
+    if by_year:
+        return {int(year) - years[0] + 1: float(share)
+                for year, share in sorted(by_year.items()) if int(year) >= years[0]}
+    return {len(years): float(target)} if target > 0 else {}
+
+
+def _re_floor(initial: float, min_inc: float, y: int) -> float:
+    """The share the minimum increment asks of year *y* (1-based), RE-3a
+    (the Julia ``re_increment_floor``); 0 without a minimum increment."""
+    return min(min(max(initial, 0.0), 1.0) + y * min_inc, 1.0) if min_inc > 0 else 0.0
+
+
+def re_declared_targets(initial: float, targets: dict[int, float], num_years: int,
+                        min_inc: float, max_inc: float) -> list[float]:
+    """Yearly RE targets of a perfect-foresight plan (RE-1): each share of
+    *targets* (``re_target_positions``) in its own year and nothing in the
+    others, whose shares the plan chooses knowing the targets ahead. A
+    target is never above what *max_inc* a year from *initial* reaches, and
+    with a minimum increment every year asks at least its floor (RE-3a).
+    The Julia ``calculate_target_ratios`` gives the same for a target in the
+    last year."""
+    return [max(_re_floor(initial, min_inc, y),
+                min(targets.get(y, 0.0), initial + y * max_inc, 1.0))
+            for y in range(1, num_years + 1)]
+
+
+def re_target_trajectory(initial: float, targets: dict[int, float], num_years: int,
                          min_inc: float, max_inc: float) -> list[float]:
-    """Yearly RE targets of the planning horizon (RE-1, as the Julia
-    ``calculate_target_ratios``): a linear path from ``initial``, the share
+    """Yearly RE targets of a myopic plan (RE-1m), whose one-year masters do
+    not see the targets ahead: straight lines from *initial*, the share
     before the first year's builds (year 0, as RE-3's floor and growth cap
-    count it), to ``target`` in the last year, each yearly step clamped to
-    ``[min_inc, max_inc]``, never above 1 (100 %). Without a target and
-    without a minimum increment nothing is asked of the share: all 0."""
-    if target <= 0 and min_inc <= 0:
-        return [0.0] * num_years
+    count it), through each share of *targets* (``re_target_positions``) in
+    its year, each yearly step clamped to ``[min_inc, max_inc]``, never
+    above 1 (100 %). After the last target only the floor of a minimum
+    increment is left (RE-3a), or nothing."""
     path: list[float] = []
-    prev = initial
+    prev = initial          # the target of the year before
+    start, share = 0, initial   # where the present line starts
     for y in range(1, num_years + 1):
-        tau = initial + y / num_years * (target - initial)
-        step = tau - prev
-        if step < min_inc:
-            tau = prev + min_inc
-        elif step > max_inc:
-            tau = prev + max_inc
-        prev = min(tau, 1.0)
+        ahead = min((k for k in targets if k >= y), default=None)
+        if ahead is None:
+            path.append(_re_floor(initial, min_inc, y))
+            continue
+        tau = share + (y - start) / (ahead - start) * (targets[ahead] - share)
+        prev = min(prev + min(max(tau - prev, min_inc), max(max_inc, min_inc)), 1.0)
         path.append(prev)
+        if y == ahead:
+            start, share = y, targets[y]
     return path
 
 
@@ -1167,7 +1202,8 @@ def _demand_weighted_mean(values: list[float], node_sets: list[list[int]],
 def dispatch_re_targets(years_range: list[int],
                         re_paths: list[list[float]]) -> dict[int, Any]:
     """Each year's RE target for the dispatch: the target its master had
-    (RE-1, ``re_target_trajectory``). With one path, its value; with a path
+    (``re_declared_targets``, or ``re_target_trajectory`` in a myopic run;
+    0 in a year without a target). With one path, its value; with a path
     per system (a merged multi-system run), the list of the systems' values
     in their order: the dispatch has a target row per system, like the
     master. Never the share the master's plan reached on its own days: that
@@ -2762,9 +2798,11 @@ class Orchestrator:
             life_extension=any(s.life_extension for s in systems),
             sim_rooftop=any(s.sim_rooftop for s in systems),
             # Each system keeps its own RE target and increments
-            # (_system_re_policy, passed in its SystemNodeRange); these merged
-            # values set no system's target
+            # (_system_re_policy, _re_target_paths); these merged
+            # values set no system's target, except for a run of one system
             target_re_penetration=min(s.target_re_penetration for s in systems),
+            target_re_penetration_by_year=(
+                dict(systems[0].target_re_penetration_by_year) if len(systems) == 1 else {}),
             min_annual_increment=min(s.min_annual_increment for s in systems),
             max_annual_increment=max(s.max_annual_increment for s in systems),
             max_annual_investment=_merged_investment_budget(systems),
@@ -3816,9 +3854,10 @@ class Orchestrator:
         if self.config.simulation_mode != "development":
             return  # no RE target without a master
         system = self.primary_system
-        targets = ([self._system_re_policy(n)[0] for n in self._system_node_offsets]
-                   if len(self._system_node_offsets) > 1
-                   else [system.target_re_penetration or 0.0])
+        targets = [max(s.target_re_penetration_by_year.values(),
+                       default=s.target_re_penetration or 0.0)
+                   for s in ([self.config.systems[n] for n in self._system_node_offsets]
+                             if len(self._system_node_offsets) > 1 else [system])]
         if max(targets) <= 0:
             return
         prices = ([s.penalties.fre_penetration_loss for s in system.merged_systems]
@@ -4867,13 +4906,44 @@ class Orchestrator:
 
     def _system_re_policy(self, name: str) -> tuple[float, float, float]:
         """System *name*'s own RE policy, as its configuration sets it: the
-        target of the last year (``target_re_penetration``) and the least and
-        most its share may grow a year (``min_annual_increment``,
+        target of the last year (``target_re_penetration``; the targets of
+        its years are in ``_re_target_paths``) and the least and most its
+        share may grow a year (``min_annual_increment``,
         ``max_annual_increment``). A merged run keeps each system's, as it
         keeps each system's CO2 budget."""
         system = self.config.systems[name]
         return (float(system.target_re_penetration or 0.0),
                 float(system.min_annual_increment), float(system.max_annual_increment))
+
+    def _re_target_paths(self, years: list[int], ranges: list[tuple],
+                         initial_re: float) -> list[list[float]]:
+        """Each system's RE target in each of *years* (RE-1), a list per
+        system: the systems of *ranges* (``(name, first bus, buses, initial
+        share, ...)``) in their order or, without any, the run's one system
+        from *initial_re*. Perfect foresight asks for the declared years
+        only (``re_declared_targets``); a myopic run follows the path between
+        them (``re_target_trajectory``)."""
+        myopic = getattr(self.config.master_problem, "planning_mode", None) == "myopic"
+        path = re_target_trajectory if myopic else re_declared_targets
+        systems = ([(self.config.systems[rng[0]], rng[3]) for rng in ranges]
+                   or [(self.primary_system, initial_re)])
+        return [path(initial, re_target_positions(
+                         float(system.target_re_penetration or 0.0),
+                         system.target_re_penetration_by_year, years),
+                     len(years), float(system.min_annual_increment),
+                     float(system.max_annual_increment))
+                for system, initial in systems]
+
+    def _warn_re_targets_outside_plan(self, years: list[int]) -> None:
+        """Say which systems declare RE targets by year with none of those
+        years in the plan: nothing is asked of their share."""
+        for name, system in self.config.systems.items():
+            declared = sorted(system.target_re_penetration_by_year)
+            if declared and not any(years[0] <= y <= years[-1] for y in declared):
+                logger.warning(
+                    f"System {name}: target_re_penetration_by_year names "
+                    f"{', '.join(map(str, declared))}, outside the planned years "
+                    f"{years[0]}-{years[-1]}: no year of the plan is asked for them")
 
     def _calculate_per_system_initial_re(
         self,
@@ -5375,8 +5445,6 @@ class Orchestrator:
             resolution_hours = getattr(temporal, 'resolution_hours', 1)
             hours_per_year_raw = HOURS_STD_YEAR
 
-            # Per-system RE targets
-            target_re = getattr(primary, 'target_re_penetration', 1.0)
             first_year_demand = master_demand[:min(hours_per_year_raw, master_demand.shape[0]), :]
             overall_initial_re = self._calculate_initial_re_penetration(first_year_demand)
             config_initial_re = getattr(primary, 'initial_re_penetration', None)
@@ -5414,17 +5482,15 @@ class Orchestrator:
                 if system_node_ranges else {"global": overall_initial_re})
             self._record_plan_limits({}, list(years_range), anchors=cap_anchor)
 
-            # Each year's RE target follows the perfect-foresight trajectory
-            # (RE-1: initial -> TARGET_RE_PENETRATION over the horizon, steps
-            # clamped to the annual increments), not last year's outcome.
+            # Each year's RE target follows the path between the declared
+            # targets (steps clamped to the annual increments), not last
+            # year's outcome: a one-year master does not see them ahead.
+            # Each system on its own path, to its own targets
             min_inc = getattr(primary, 'min_annual_increment', 0.01)
             max_inc = getattr(primary, 'max_annual_increment', 0.10)
-            re_paths = [re_target_trajectory(overall_initial_re, target_re, num_years,
-                                             min_inc, max_inc)]
-            if system_node_ranges:
-                # Each system on its own path, to its own target
-                re_paths = [re_target_trajectory(init, s_target, num_years, s_min, s_max)
-                            for _, _, _, init, s_target, s_min, s_max in system_node_ranges]
+            re_paths = self._re_target_paths(years_range, system_node_ranges,
+                                             overall_initial_re)
+            self._warn_re_targets_outside_plan(years_range)
 
             # The representative days (or TSAM periods) and the critical
             # days, chosen once for the horizon: every annual master models
@@ -6560,6 +6626,9 @@ class Orchestrator:
                 logger.debug(f"Per-system initial RE (foresight): {foresight_per_system_re}")
             # Each system's RE path, for the summary table
             self._master_re_ranges = foresight_sys_ranges
+            # The RE targets, in the years that declare one
+            re_paths = self._re_target_paths(years_range, foresight_sys_ranges, initial_re)
+            self._warn_re_targets_outside_plan(years_range)
 
             # --- TSAM clustering (if enabled) ---
             use_tsam = master_cfg.use_tsam if master_cfg else False
@@ -6641,6 +6710,8 @@ class Orchestrator:
                 min_re_increment=getattr(primary, 'min_annual_increment', 0.0),
                 max_re_increment=getattr(primary, 'max_annual_increment', 0.10),
                 system_node_ranges=foresight_sys_ranges,
+                re_target_override={(s + 1, y + 1): share for s, path in enumerate(re_paths)
+                                    for y, share in enumerate(path)},
                 fuel_price_base_year=self._fuel_price_base_year(years_range[0]),
                 # Use configured temporal resolution (e.g., 6 hours reduces model size 6x)
                 temporal_resolution_hours=resolution_hours,
@@ -6833,18 +6904,10 @@ class Orchestrator:
                         result.get('bat_tech_power_investment', {}), year_key, bt_lifetimes),
                 }
 
-            # Each year's RE target, as the master had it (RE-1): the path
-            # from each system's initial share, as the myopic mode hands it
-            # on. The share the plan reached (re_penetration_by_year) was
-            # handed on instead: a target for the dispatch even without one
-            # Each system on its own path, to its own target
-            re_targets_by_year = dispatch_re_targets(years_range, [
-                re_target_trajectory(init, target, len(years_range), min_inc, max_inc)
-                for _, _, _, init, target, min_inc, max_inc in (foresight_sys_ranges or [(
-                    None, None, None, initial_re,
-                    getattr(primary, 'target_re_penetration', 0.5),
-                    getattr(primary, 'min_annual_increment', 0.0),
-                    getattr(primary, 'max_annual_increment', 0.10))])])
+            # Each year's RE target, as the master had it (RE-1). The share
+            # the plan reached (re_penetration_by_year) was handed on
+            # instead: a target for the dispatch even without one
+            re_targets_by_year = dispatch_re_targets(years_range, re_paths)
 
             return investments_by_year, retirements_by_year, cumulative_capacities_by_year, re_targets_by_year
 
@@ -7804,7 +7867,6 @@ class Orchestrator:
 
         # demand_growth is not used anymore - EV growth is embedded in profiles
         demand_growth = 0.0  # Base demand doesn't grow, only EV demand grows via S-curve
-        re_target_final = self.primary_system.target_re_penetration if hasattr(self.primary_system, 'target_re_penetration') else 0.0
 
         # Calculate initial RE penetration from existing capacity if not set
         re_target_initial = getattr(self.primary_system, 'initial_re_penetration', None)
@@ -7812,7 +7874,7 @@ class Orchestrator:
             # Calculate from existing capacity
             first_year_demand = self._base_demand[:min(hours_per_year, len(self._base_demand))]
             re_target_initial = self._calculate_initial_re_penetration(first_year_demand)
-        logger.debug(f"RE target final={re_target_final}, initial={re_target_initial:.2%}")
+        logger.debug(f"RE target table: initial share {re_target_initial:.2%}")
 
         demand_table = Table(title=f"Demand & RE Target Summary - {system_name}", show_header=True, title_style="bold blue")
         demand_table.add_column("Year", style="bold", justify="center")
@@ -7820,20 +7882,12 @@ class Orchestrator:
         demand_table.add_column("EV Demand (GWh)", justify="right")
         demand_table.add_column("Total Demand (GWh)", justify="right")
 
-        num_years = len(years_range)
-        # The RE-1 path the master follows (steps clamped to the increments);
-        # a merged run has one per system, each to its own target
-        ranges = getattr(self, "_master_re_ranges", None)
-        if ranges:
-            re_paths = {
-                f"RE Target {sname} (%)": re_target_trajectory(
-                    initial, target, num_years, min_inc, max_inc)
-                for sname, _, _, initial, target, min_inc, max_inc in ranges}
-        else:
-            re_paths = {"RE Target (%)": re_target_trajectory(
-                re_target_initial, re_target_final, num_years,
-                getattr(self.primary_system, 'min_annual_increment', 0.01),
-                getattr(self.primary_system, 'max_annual_increment', 0.10))}
+        # The RE targets the master had (RE-1); a merged run has one path per
+        # system, each to its own targets
+        ranges = getattr(self, "_master_re_ranges", None) or []
+        re_paths = dict(zip(
+            [f"RE Target {rng[0]} (%)" for rng in ranges] or ["RE Target (%)"],
+            self._re_target_paths(years_range, ranges, re_target_initial)))
         for column in re_paths:
             demand_table.add_column(column, justify="right")
         for y_idx, year in enumerate(years_range):
@@ -7861,7 +7915,8 @@ class Orchestrator:
                 f"{base_dem_gwh:,.1f}",
                 f"{ev_dem_gwh:,.1f}" if ev_dem_gwh > 0.01 else "-",
                 f"{total_dem_gwh:,.1f}",
-                *(f"{path[y_idx] * 100:.1f}%" for path in re_paths.values())
+                *(f"{path[y_idx] * 100:.1f}%" if path[y_idx] > 0 else "-"
+                  for path in re_paths.values())
             )
 
         console.print(demand_table)

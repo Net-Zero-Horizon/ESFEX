@@ -574,20 +574,30 @@ The **RE share** is one quantity everywhere in ESFEX (these targets and bounds, 
 
 with renewable meaning a generator or technology of type `Renewable` (`is_renewable_unit`) and \(G_{\sigma,y}\) the output of all of them. Battery discharge is neither (a battery may charge from fossil units). 100 % means no fossil generation; total generation includes the energy later lost in lines and storage, so a 100 % target asks for no fossil generation at all. Earlier versions measured the master's share on demand (renewable energy used over demand), which passed 100 % while fossil units still ran (Cuba: 102–105 %), and the dispatch's annual share was the unweighted mean of its windows' shares.
 
-**RE-1: Target trajectory.** The system's initial penetration is year 0, the share before the first year's builds, as the floor and the growth cap of RE-3 count it: the usable energy of the existing renewables the first year has in service (their power at their age, none of a unit past its `life_time` or not yet in service, life-extended units left out as in the allowance of RE-3) over the first year's demand. The years interpolate linearly from it to the final target in year \(Y\):
+**RE-1: The years with a target.** The configuration declares a share \(\rho^{target}_{\sigma,y}\) for the calendar years \(\mathcal{Y}^{re}_\sigma\) it names (`target_re_penetration_by_year`) or, when it names none, for the last planned year \(Y\) (`target_re_penetration`). Under perfect foresight only those years are asked for it, and the plan chooses the shares of the others knowing the targets ahead:
 
 \[
-\rho^{target}_{\sigma,0} = \rho^{init}_\sigma, \qquad \rho^{target}_{\sigma,y} = \rho^{init}_\sigma + \frac{y}{Y} \left( \rho^{target} - \rho^{init}_\sigma \right) \quad (1 \leq y \leq Y) \tag{RE-1}
+\rho^{ask}_{\sigma,y} = \begin{cases} \min\!\big(\rho^{target}_{\sigma,y},\; \rho^{init}_\sigma + y\,\Delta\rho^{max},\; 1\big) & y \in \mathcal{Y}^{re}_\sigma \\ 0 & \text{otherwise} \end{cases} \tag{RE-1}
 \]
 
-with the step from the previous year's target (year 0's for year 1) clamped to \([\Delta\rho^{min}, \Delta\rho^{max}]\), and the target never above 1 (the minimum step can otherwise push the path past 100 %). In myopic planning each one-year master takes its year's \(\rho^{target}_{\sigma,y}\) from this trajectory over the whole horizon (`re_target_override`), and RE-3 its bounds (below). Earlier versions put \(\rho^{init}_\sigma\) in year 1, one step behind RE-3's floor \(\rho^{init}_\sigma + y\,\Delta\rho^{min}\): year 1's target asked for no growth while the floor asked for \(\Delta\rho^{min}\), and whenever the minimum step bound the path, the floor stayed one step ahead of it every year.
+A target is never above what the largest yearly step reaches from the initial share. The initial penetration \(\rho^{init}_\sigma\) is year 0, the share before the first year's builds, as the floor and the growth cap of RE-3 count it: the usable energy of the existing renewables the first year has in service (their power at their age, none of a unit past its `life_time` or not yet in service, life-extended units left out as in the allowance of RE-3) over the first year's demand. A declared year outside the plan is not asked for.
 
-Without a target and without a minimum increment (\(\rho^{target} = 0\), \(\Delta\rho^{min} = 0\)) nothing is asked of the share: \(\rho^{target}_{\sigma,y} = 0\) in every year and RE-2 is not built (the clamped steps would hold every year at \(\rho^{init}_\sigma\)). RE-2 is one row per system and year over every generation variable of the year, so a row that asks nothing is left out, as a policy that is switched off.
-
-**RE-2: RE target** (annual, soft, `re_target_s{σ}_y{y}`). The renewable generation of system \(\sigma\) over the year, from its representative days (or TSAM periods) scaled to the year as their cost is, plus the energy missing, covers the required share of its total generation scaled the same way: the RE-1 target or, with a minimum increment, the floor \(F_{\sigma,y}\) of RE-3, whichever is higher:
+**RE-1m: Myopic planning.** A one-year master does not see the targets ahead, so each takes its year's target (`re_target_override`) from the straight lines that join the initial share in year 0 and the declared targets. Between two of them, in years \(y_a < y_b\) with shares \(\rho_a\) and \(\rho_b\):
 
 \[
-E^{RE}_{\sigma,y} + s^{re}_{\sigma,y} \geq \max\!\big(\rho^{target}_{\sigma,y},\, F_{\sigma,y}\big) \, G_{\sigma,y} \tag{RE-2}
+\rho^{line}_{\sigma,y} = \rho_a + \frac{y - y_a}{y_b - y_a}\,(\rho_b - \rho_a) \quad (y_a < y \leq y_b) \tag{RE-1m}
+\]
+
+with the step from the previous year's target (year 0's for year 1) clamped to \([\Delta\rho^{min}, \Delta\rho^{max}]\), and the target never above 1 (the minimum step can otherwise push the path past 100 %). A declared year after the last planned one still sets the line the plan's years follow; after the last declared year nothing is asked. RE-3 has the bounds of a myopic year (below).
+
+Earlier versions asked for the straight line in every year under perfect foresight too, a yearly policy no configuration had declared. In a 26-year plan of a 136-node case with a 100 % target in the last year, a shortfall priced at the value of lost load and five modelled days a year, the line made the objective 6.4 % higher than the target in the last year alone, most of it the penalties of early years' shortfalls and of load shed for lack of budget, for 2.6 % less fossil generation over the horizon.
+
+Without a target and without a minimum increment (\(\rho^{target} = 0\), \(\Delta\rho^{min} = 0\)) nothing is asked of the share in any year. RE-2 is not built in a year that asks nothing. RE-2 is one row per system and year over every generation variable of the year, so a row that asks nothing is left out, as a policy that is switched off.
+
+**RE-2: RE target** (annual, soft, `re_target_s{σ}_y{y}`). The renewable generation of system \(\sigma\) over the year, from its representative days (or TSAM periods) scaled to the year as their cost is, plus the energy missing, covers the required share of its total generation scaled the same way: the year's target (RE-1, RE-1m) or, with a minimum increment, the floor \(F_{\sigma,y}\) of RE-3, whichever is higher:
+
+\[
+E^{RE}_{\sigma,y} + s^{re}_{\sigma,y} \geq \max\!\big(\rho^{ask}_{\sigma,y},\, F_{\sigma,y}\big) \, G_{\sigma,y} \tag{RE-2}
 \]
 
 \[

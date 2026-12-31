@@ -596,6 +596,8 @@ class GuiSystemSettings:
     npv_retirement_max_iterations: int = 5
     npv_retirement_threshold: float = 0.0
     target_re_penetration: float = 1.0
+    # {calendar year: share}; with any, in place of the one above
+    target_re_penetration_by_year: dict[int, float] = field(default_factory=dict)
     min_annual_increment: float = 0.01
     max_annual_increment: float = 0.10
     # Annual investment budget ($/yr); "total" scope adds the year's operation

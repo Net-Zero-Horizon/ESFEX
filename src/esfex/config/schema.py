@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal, Optional, Union
+from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import (
     BaseModel,
@@ -2390,7 +2390,18 @@ class SystemConfig(BaseModel):
         description="Yearly cost of a life-extended MW, as a fraction of the unit's "
         "invest_cost")
     sim_rooftop: bool = Field(default=False, alias="SIM_ROOFTOP")
-    target_re_penetration: float = Field(default=1.0, ge=0, le=1, alias="TARGET_RE_PENETRATION")
+    target_re_penetration: float = Field(
+        default=1.0, ge=0, le=1, alias="TARGET_RE_PENETRATION",
+        description="Renewable share of the total generation asked for in the "
+                    "last planned year (0: none). Not used when "
+                    "target_re_penetration_by_year has any year")
+    target_re_penetration_by_year: dict[int, Annotated[float, Field(ge=0, le=1)]] = Field(
+        default_factory=dict,
+        description="Renewable share of the total generation asked for in each "
+                    "named calendar year, {2030: 0.4, 2050: 1.0}, in place of "
+                    "target_re_penetration. The other years have no target; in "
+                    "a myopic run they follow the straight line between the "
+                    "named years")
     min_annual_increment: float = Field(default=0.01, ge=0, alias="MIN_ANNUAL_INCREMENT")
     max_annual_increment: float = Field(
         default=0.10, ge=0, alias="MAX_ANNUAL_INCREMENT",

@@ -264,9 +264,9 @@ Node axes are at node level: when the operational network has buses that differ 
 | `failed_windows` | int[] | Dispatch windows of the year that failed to solve (1-based; empty when all solved). Their steps are NaN in every time series of the year, and the totals above add up the other steps |
 | `dispatched_steps` | int | Steps of the year with a dispatch: the steps the totals cover |
 | `year_steps` | int | Steps in the year |
-| `master_re_target` | float | RE penetration target the dispatch used this year: the master's trajectory value, capped at what the year's fixed plan can deliver (the master's own target can be higher). In a multi-system run the dispatch has a target per system, and this is their mean weighted by each system's demand |
+| `master_re_target` | float | RE penetration target the dispatch used this year: the master's target of the year, capped at what the year's fixed plan can deliver (the master's own target can be higher); 0 in a year without a target. In a multi-system run the dispatch has a target per system, and this is their mean weighted by each system's demand |
 | `master_re_target_systems` | str[] | Multi-system runs only: the systems, in the order of `master_re_target_by_system` |
-| `master_re_target_by_system` | float[] | Multi-system runs only: each system's own RE target the dispatch used this year (its own path to its own `target_re_penetration`, capped at what the plan can deliver); `master_re_target` is their demand-weighted mean |
+| `master_re_target_by_system` | float[] | Multi-system runs only: each system's own RE target the dispatch used this year (its own, as configured, capped at what the plan can deliver); `master_re_target` is their demand-weighted mean |
 | `operating_budget` | float | The year's operating budget of the dispatch ($): `max_annual_operating_cost` or, with `budget_scope: total`, what the capital the plan pays that year leaves of `max_annual_investment` (COST-1). Written only with a budget |
 | `re_growth_cap_systems` | str[] | Only with a growth cap in the dispatch (`development` runs, `max_annual_increment` below 1; RE-2): the systems, in the order of the four attributes below |
 | `re_growth_cap` | float[] | Renewable generation over demand each system may reach in the year: `re_growth_cap_anchor` + its `max_annual_increment` |

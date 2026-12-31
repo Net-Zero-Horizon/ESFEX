@@ -2867,7 +2867,8 @@ class GenerationMixChart(QWidget):
             "negative_series": negative_series,
             "demand_gwh": (demand_array / 1000).tolist() if demand_array is not None else None,
             "operational_re_pct": re_pen.tolist(),
-            "re_target_pct": re_target_arr.tolist(),
+            # A year without a target is a gap in the line, not a 0 %
+            "re_target_pct": [v if v > 0 else None for v in re_target_arr.tolist()],
             "investments": inv_series,
             "retirements": ret_series,
             "cost_musd_by_year": list(total_cost_by_year[:n_years]),

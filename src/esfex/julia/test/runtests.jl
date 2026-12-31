@@ -336,28 +336,19 @@ import Clarabel
         @test_throws ErrorException ESFEX.JuMP.@constraint(m, x in ESFEX.MOI.SecondOrderCone(3))
     end
 
-    @testset "_compute_year_target" begin
-        f = ESFEX._compute_year_target
-        # The initial share is year 0: year 1 is one step along the path
-        # (it used to be the initial share itself, while the RE-3 floor and
-        # growth cap already counted the initial share as year 0)
-        @test f(1, 5, 0.2, 0.8, 0.0, 1.0, 0.2) ≈ 0.32
-        # A one-year horizon reaches the target
-        @test f(1, 1, 0.2, 0.8, 0.0, 1.0, 0.2) ≈ 0.8
-        # Unconstrained linear interpolation: year 3 of 5 from 0.2 to 0.8
-        @test f(3, 5, 0.2, 0.8, 0.0, 1.0, 0.44) ≈ 0.56
-        # Minimum-increment floor binds (raw step 0.11 < min 0.2).
-        @test f(3, 5, 0.2, 0.8, 0.2, 1.0, 0.45) ≈ 0.65
-        # Maximum-increment cap binds (raw step 0.56 > max 0.1).
-        @test f(3, 5, 0.2, 0.8, 0.0, 0.1, 0.0) ≈ 0.1
-        # No target and no minimum increment: nothing is asked of the share
-        # (the clamped steps held every year at the initial share)
-        @test f(1, 3, 0.3, 0.0, 0.0, 1.0, 0.3) == 0.0
-        @test f(3, 3, 0.3, 0.0, 0.0, 1.0, 0.0) == 0.0
-        # A minimum increment asks for its floor without a target
-        @test f(1, 3, 0.3, 0.0, 0.01, 1.0, 0.3) ≈ 0.31
-        # A target below the initial share holds the share
-        @test f(1, 3, 0.3, 0.2, 0.0, 1.0, 0.3) ≈ 0.3
+    @testset "declared_re_target" begin
+        f = ESFEX.declared_re_target
+        # A year with a target asks for it, one without it asks nothing
+        @test f(1, 0.8, 0.2, 0.0, 1.0) ≈ 0.8
+        @test f(3, 0.0, 0.2, 0.0, 1.0) == 0.0
+        # Never above what the maximum increment reaches from year 0, nor 100 %
+        @test f(3, 0.8, 0.2, 0.0, 0.1) ≈ 0.5
+        @test f(3, 1.0, 0.9, 0.0, 0.1) == 1.0
+        # A minimum increment asks for its floor with or without a target
+        @test f(1, 0.0, 0.3, 0.01, 1.0) ≈ 0.31
+        @test f(3, 0.4, 0.2, 0.2, 1.0) ≈ 0.8
+        # A target below the initial share is asked for as it is
+        @test f(1, 0.2, 0.3, 0.0, 1.0) ≈ 0.2
     end
 
     @testset "select_representative_days" begin
@@ -1856,7 +1847,7 @@ import Clarabel
             @test ESFEX.re_increment_floor(0.8, 0.15, 1) ≈ 0.95
             @test ESFEX.re_increment_floor(0.8, 0.15, 2) == 1.0
             @test ESFEX.re_increment_floor(1.2, 0.01, 0) == 1.0
-            # The RE-1 path never asks for more than 100 % (year 0 is the
+            # The floor never asks for more than 100 % (year 0 is the
             # initial 0.6; the minimum step 0.3 takes year 1 to 0.9)
             mk2(init) = MasterProblemInput(
                 years = [2025, 2026, 2027], network = net, generators = [gas],
@@ -2258,14 +2249,19 @@ import Clarabel
             inp = two([SystemNodeRange("A", 1, 1, 0.0, 0.6, 0.0, 1.0),
                        SystemNodeRange("B", 2, 1, 0.0, 0.2, 0.0, 0.04)])
             t = ESFEX.calculate_target_ratios(inp)
-            @test [t[(1, y)] for y in 1:3] ≈ [0.2, 0.4, 0.6] atol = 1e-12
-            @test [t[(2, y)] for y in 1:3] ≈ [0.04, 0.08, 0.12] atol = 1e-12
+            @test [t[(1, y)] for y in 1:3] ≈ [0.0, 0.0, 0.6] atol = 1e-12
+            @test [t[(2, y)] for y in 1:3] ≈ [0.0, 0.0, 0.12] atol = 1e-12
             m, v, _ = create_master_problem(inp; use_representative_days = true)
             ESFEX.set_silent(m)
             optimize!(m)
             @test string(termination_status(m)) == "OPTIMAL"
             res = extract_master_solution(m, v, inp)
-            @test res.re_penetration_by_system["A"] ≈ [0.2, 0.4, 0.6] atol = 1e-6
+            # The years without a target have no row
+            @test constraint_by_name(m, "re_target_s1_y2") === nothing
+            @test constraint_by_name(m, "re_target_s1_y3") !== nothing
+            @test res.re_penetration_by_system["A"][3] ≈ 0.6 atol = 1e-6
+            # B reaches its 12 % at 4 points a year, so the plan starts in
+            # year 1 although only year 3 is asked
             @test res.re_penetration_by_system["B"] ≈ [0.04, 0.08, 0.12] atol = 1e-6
             # Only B has a growth cap
             @test constraint_by_name(m, "re_max_increment_s1_y1") === nothing

@@ -78,7 +78,7 @@ def test_each_node_by_its_own_age(tmp_path):
 @pytest.mark.julia
 def test_the_first_years_growth_cap_starts_from_what_is_in_service(tmp_path):
     """80 MW of demand, 40 MW of hydro past its lifetime, a target of 60 %
-    and a share that may grow 10 points a year. The share started at 50 %
+    in both years and a share that may grow 10 points a year. The share started at 50 %
     with the retired hydro in it, so the first year could reach 60 % and the
     master built 48 MW of wind; from 0 % it may reach 10 %: 8 MW."""
     demand = tmp_path / "demand.csv"
@@ -91,7 +91,8 @@ def test_the_first_years_growth_cap_starts_from_what_is_in_service(tmp_path):
                                generators={"gas": gas, "hydro": _hydro(30)},
                                technologies={"wind_new": wind})
     sysc = sysc.model_copy(update={
-        "demand_path": str(demand), "target_re_penetration": 0.6,
+        "demand_path": str(demand),
+        "target_re_penetration_by_year": {2025: 0.6, 2026: 0.6},
         "min_annual_increment": 0.01, "max_annual_increment": 0.10,
         "penalties": PenaltiesConfig(loss_of_load=10000.0)})
     cfg = _make_esfex_config(

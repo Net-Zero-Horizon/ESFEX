@@ -109,6 +109,7 @@ class SystemConfig(BaseModel):
     demand_paths: Optional[list[str]] = None     # one file per node, overrides demand_path
     demand_scale: float = 1.0                    # > 0
     target_re_penetration: float = 1.0           # alias TARGET_RE_PENETRATION
+    target_re_penetration_by_year: dict[int, float] = {}  # {year: share}, in its place
     discount_rate: float = 0.05
     life_extension: bool = False                 # the master may keep existing units past their life_time
     life_extension_cost_factor: float = 0.20     # yearly cost of an extended MW, as a fraction of invest_cost
