@@ -56,6 +56,37 @@ def test_havana_clock_is_its_standard_offset():
     assert format_offset(5.5) == "UTC+05:30"
 
 
+@pytest.mark.parametrize("winter, summer, standard", [
+    ((-5, 0), (-4, 1), -5.0),      # daylight saving time in summer
+    ((-4, 1), (-4, 1), -5.0),      # all year, as Cuba in 2027
+    ((0, -1), (1, 0), 0.0),        # negative in winter, as Ireland
+    ((-3, 0), (-3, 0), -3.0),      # none
+])
+def test_standard_offset_leaves_daylight_saving_time_out(
+        monkeypatch, winter, summer, standard):
+    """Each zone is (offset, DST) in January and in July, whatever the year
+    and the time zone database of the machine."""
+    import datetime as dt
+
+    import esfex.utils.model_clock as mc
+
+    class Zone(dt.tzinfo):
+        def _at(self, d):
+            return winter if d.month < 4 or d.month > 9 else summer
+
+        def utcoffset(self, d):
+            return dt.timedelta(hours=self._at(d)[0])
+
+        def dst(self, d):
+            return dt.timedelta(hours=self._at(d)[1])
+
+        def fromutc(self, d):
+            return d + self.utcoffset(d)
+
+    monkeypatch.setattr(mc, "ZoneInfo", lambda zone: Zone())
+    assert mc.standard_offset_hours.__wrapped__("Any/Zone") == standard
+
+
 def test_utc_series_on_havana_clock_reads_utc_hour_5_at_local_hour_0():
     out = utc_to_model_clock(HOURS, "America/Havana", 2023)
     assert out[0] == 5.0          # 00:00 UTC-5 = 05:00 UTC

@@ -107,15 +107,18 @@ def standard_offset_hours(zone: str) -> float:
     """Fixed standard offset of *zone* from UTC (hours, east positive).
 
     The smaller of the zone's offsets on 1 January and 1 July of the current
-    year: the offset outside daylight saving time.
+    year, each without the daylight saving time in force on that day: a zone
+    can keep it for a whole year (Cuba from March 2026 to November 2027). The
+    negative daylight saving time of some databases (Ireland's winter) is not
+    taken out, as its offset is already the smaller one.
     """
     tz = ZoneInfo(zone)
     year = _dt.date.today().year
-    offsets = [
-        _dt.datetime(year, m, 1, 12, tzinfo=_dt.timezone.utc)
-        .astimezone(tz).utcoffset().total_seconds() / 3600.0
-        for m in (1, 7)
-    ]
+    offsets = []
+    for month in (1, 7):
+        day = _dt.datetime(year, month, 1, 12, tzinfo=_dt.timezone.utc).astimezone(tz)
+        dst = max(day.dst() or _dt.timedelta(0), _dt.timedelta(0))
+        offsets.append((day.utcoffset() - dst).total_seconds() / 3600.0)
     return min(offsets)
 
 
