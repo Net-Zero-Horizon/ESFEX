@@ -3546,7 +3546,8 @@ class MasterProblemAdapter:
         """Convert system_node_ranges to Julia Vector{SystemNodeRange}: each
         system's buses, initial RE share and own RE policy (target of the
         last year, least and most yearly increment), NaN (the arguments'
-        value) when a range has only the first four entries."""
+        value) when a range has only the first four entries, and the nodes
+        of its development zones, which come after every system's."""
         ESFEX = get_esfex_module()
         jl_ranges = jl_once(jl, "Vector{SystemNodeRange}")()
         from esfex.bridge.converters import node_bus_mapping_required
@@ -3564,9 +3565,12 @@ class MasterProblemAdapter:
                     raise ValueError(f"The buses of system {name} are not together.")
                 first_bus, num_buses = own[0] + 1, len(own)
             policy = [float(v) for v in rng[4:7]] or [float("nan")] * 3
+            extra = list(rng[7]) if len(rng) > 7 else []
+            if on_buses:
+                extra = [i + 1 for i, b in enumerate(buses) if b.parent_node + 1 in extra]
             jl_once(jl, "push!")(jl_ranges, ESFEX.SystemNodeRange(
-                str(name), int(first_bus), int(num_buses), float(initial_re), *policy
-            ))
+                str(name), int(first_bus), int(num_buses), float(initial_re), *policy,
+                py_to_julia_int_vector(extra)))
         return jl_ranges
 
     def _build_jl_transmission_lines(self, jl: Any) -> Any:

@@ -2465,7 +2465,7 @@ function master_systems(input::MasterProblemInput)
     return [SystemNodeRange(r.name, r.first_bus, r.num_buses, r.initial_re,
                             own(r.target_re, input.target_re_penetration),
                             own(r.min_re_increment, input.min_re_increment),
-                            own(r.max_re_increment, input.max_re_increment))
+                            own(r.max_re_increment, input.max_re_increment), r.extra_buses)
             for r in input.system_node_ranges]
 end
 
@@ -2492,7 +2492,7 @@ function system_day_demand(input::MasterProblemInput, year_idx::Int,
     growth = (1.0 + input.demand_growth)^(year_idx - 1)
     systems = master_systems(input)
     out = zeros(length(systems))
-    for (s, sr) in enumerate(systems), b in sr.first_bus:(sr.first_bus + sr.num_buses - 1)
+    for (s, sr) in enumerate(systems), b in system_buses(sr)
         node = input.network.bus_to_node[b]
         frac = input.network.buses[b].demand_fraction
         for t in 1:hours
@@ -2522,7 +2522,7 @@ function system_day_output(ps_vars::PowerSystemVariables, tech_output,
     systems = master_systems(input)
     out = [AffExpr(0.0) for _ in systems]
     for (s, sr) in enumerate(systems)
-        buses = sr.first_bus:(sr.first_bus + sr.num_buses - 1)
+        buses = system_buses(sr)
         for (g, gen) in enumerate(input.generators)
             keep(gen) || continue
             for b in ps_vars.buses_of_gen[g]
@@ -2559,7 +2559,7 @@ System (`master_systems`) of each bus; 0 for a bus outside every system.
 function master_bus_systems(input::MasterProblemInput)
     out = zeros(Int, input.network.num_buses)
     for (s, sr) in enumerate(master_systems(input))
-        out[sr.first_bus:(sr.first_bus + sr.num_buses - 1)] .= s
+        out[system_buses(sr)] .= s
     end
     return out
 end
@@ -2956,7 +2956,7 @@ function existing_vre_available(input::MasterProblemInput, y_idx::Int,
     for (s, sr) in enumerate(systems), (g, gen) in enumerate(input.generators)
         gen.type == "Renewable" || continue
         rows = size(gen.availability, 1)
-        for b in sr.first_bus:(sr.first_bus + sr.num_buses - 1)
+        for b in system_buses(sr)
             b <= length(gen.rated_power) && gen.rated_power[b] > 0 || continue
             is_variable_renewable(gen, b) || continue
             age = gen.initial_age[b] + (y_idx - 1)

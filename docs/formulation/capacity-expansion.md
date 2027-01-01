@@ -1119,7 +1119,7 @@ In the run, the retired generators have no capacity in the dispatch from the fir
 ## 10. Multi-System Planning
 
 
-For planning across several interconnected systems (e.g. countries or regions), the runner merges all systems listed in `meta_network.systems` into one system before building the master (`Orchestrator._merge_systems` in `runner.py`). Per-node arrays are padded so that each system's units sit on its own nodes, and the inter-system links (`meta_network.systems_links`) are added to the merged network as transmission lines with an investment cost and limit of their own (§7.3). The merged system is then solved by the single master described above: one set of investment variables, one objective and one discount rate, with the RE targets of §7.5 set per system (`system_node_ranges`). The operational dispatch runs on the same merged network.
+For planning across several interconnected systems (e.g. countries or regions), the runner merges all systems listed in `meta_network.systems` into one system before building the master (`Orchestrator._merge_systems` in `runner.py`). Per-node arrays are padded so that each system's units sit on its own nodes, and the inter-system links (`meta_network.systems_links`) are added to the merged network as transmission lines with an investment cost and limit of their own (§7.3). The merged system is then solved by the single master described above: one set of investment variables, one objective and one discount rate, with the RE targets of §7.5 set per system (`system_node_ranges`: its range of buses and the buses of its development zones, which come after every system's). The operational dispatch runs on the same merged network.
 
 ---
 

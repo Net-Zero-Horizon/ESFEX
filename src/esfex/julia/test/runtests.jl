@@ -2435,6 +2435,63 @@ import Clarabel
             @test br.solution.re_penetration_by_system["A"] ≈ [0.6] atol = 1e-4
         end
 
+        @testset "RE policy of the master: a system's development zones are its own" begin
+            # Systems A (bus 1) and B (bus 2), not linked, of 50 MW each, and
+            # a development zone of A (bus 3), the only place where PV can be
+            # built. The zone counted for the last system, B: A, asked for
+            # 60 %, had none and imported what the zone gave it.
+            years = [2025, 2026]
+            Hy = 2 * 8760
+            buses = [BusData(1, 1, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(2, 2, 220.0, 50.0, "AC", "slack", "mixed", 1.0),
+                     BusData(3, 3, 220.0, 50.0, "AC", "PQ", "mixed", 0.0)]
+            tie = TransmissionLineData("zone_link", 3, 1, 100.0, 0.1, 0.0, 0.0, 100.0, 220.0,
+                                       1, 50.0, "AC")
+            corridors = zeros(3, 3)
+            corridors[1, 3] = corridors[3, 1] = 100.0
+            o = zeros(3)
+            net = NetworkConfig(3, 3, buses, [1, 2, 3], corridors, zeros(3, 3), 100.0,
+                0.4, 220.0, 0.6, 1, o, o, [tie],
+                TransformerData[], ACDCConverterData[], FrequencyConverterData[], 0.1)
+            gas = mkgen("Gas", "Non-renewable", "Gas", [100.0, 100.0, 0.0], fill(30.0, 3),
+                        ones(Hy, 3); nb = 3, H = Hy)
+            pv = TechnologyConfig("PV", "Renewable", "Sun", fill(5.0e6, 3), [0.0, 0.0, 500.0],
+                                  ones(Hy, 3), ones(3), ones(3), ones(3), ones(3),
+                                  o, o, o, o, o, o, o, o, fill(25.0, 3), o, o, 50.0, "AC", false,
+                                  ones(3))
+            a = SystemNodeRange("A", 1, 1, 0.0, 0.6, 0.0, 0.4, [3])
+            b = SystemNodeRange("B", 2, 1, 0.0, 0.0, 0.0, 1.0)
+            @test ESFEX.system_buses(a) == [1, 3]
+            @test ESFEX.system_buses(b) == [2]
+            inp = MasterProblemInput(; years = years, network = net,
+                generators = [gas], batteries = BatteryConfig[], technologies = [pv],
+                base_demand = [fill(50.0, Hy, 2) zeros(Hy)],
+                target_re_penetration = 0.0, initial_re_penetration = 0.0,
+                min_re_increment = 0.0, max_re_increment = 1.0,
+                system_node_ranges = [a, b],
+                representative_days_per_year = 1, min_day_separation = 1,
+                reserve_static_default_ratio = 0.0, max_curtailment_ratio = 0.05,
+                fre_penetration_loss_penalty = 1000.0, loss_of_load_penalty = 1.0e4,
+                loss_model = "none", verbose = false)
+            @test ESFEX.master_bus_systems(inp) == [1, 2, 1]
+            m, v, _ = create_master_problem(inp; use_representative_days = true)
+            ESFEX.set_silent(m)
+            optimize!(m)
+            @test string(termination_status(m)) == "OPTIMAL"
+            res = extract_master_solution(m, v, inp)
+            # A's own growth cap (40 % a year) holds the zone's energy too, so
+            # the 60 % of year 2 take at least 20 % in year 1
+            @test res.re_penetration_by_system["A"][2] ≈ 0.6 atol = 1e-6
+            @test 0.2 - 1e-6 <= res.re_penetration_by_system["A"][1] <= 0.4 + 1e-6
+            @test res.re_penetration_by_system["B"] ≈ [0.0, 0.0] atol = 1e-6
+            # Benders: the same plan and cost
+            br = run_benders_decomposition(inp; max_iterations = 60, tolerance = 1e-7,
+                                           verbose_benders = false)
+            @test br.objective ≈ objective_value(m) rtol = 1e-6
+            @test br.solution.re_penetration_by_system["A"][2] ≈ 0.6 atol = 1e-4
+            @test br.solution.re_penetration_by_system["B"] ≈ [0.0, 0.0] atol = 1e-6
+        end
+
         @testset "master diagnostics: binding constraints, duals, paid slacks" begin
             # One bus, 50 MW of load, a gas unit and a PV candidate. Each case
             # makes one known family bind and checks its dual (the cost of

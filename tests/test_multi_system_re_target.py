@@ -8,11 +8,13 @@ system's could be met with any system's renewables.
 
 import sys
 
+import h5py
 import numpy as np
 import pytest
 
 sys.path.insert(0, "tests")
 from test_runner import _make_esfex_config, _make_generator, _make_system_config  # noqa: E402
+from test_zones import _make_technology, _make_zone  # noqa: E402
 
 from esfex.config.schema import (  # noqa: E402
     MasterProblemConfig,
@@ -194,7 +196,7 @@ def test_each_system_keeps_its_own_target_and_increments(tmp_path, monkeypatch):
     orch = Orchestrator(cfg, output_dir=tmp_path / "out")
     orch.run(years=2, master_only=True)
     # The master got each system's own policy
-    assert [r[4:] for r in ranges[0]] == [(0.5, 0.01, 0.10), (1.0, 0.01, 0.05)]
+    assert [r[4:7] for r in ranges[0]] == [(0.5, 0.01, 0.10), (1.0, 0.01, 0.05)]
     # The last year asks A for 50 % and B for 90 %, what 5 points a year
     # reach of its 100 %; the first, for the floor of 1 point a year. With
     # the lowest target (50 %) B was asked 82 % in the last year
@@ -204,3 +206,65 @@ def test_each_system_keeps_its_own_target_and_increments(tmp_path, monkeypatch):
     assert targets[first + 1] == pytest.approx([0.50, 0.90])
     # The summary table shows a target column per system
     assert [r[0] for r in orch._master_re_ranges] == ["A", "B"]
+
+
+def _with_a_zone_in_a(tmp_path):
+    """A (40 MW of PV for 100 MW of load) must reach 60 % in the last year,
+    and new PV can only be built in its development zone, joined to its node;
+    B, the last system, has 80 MW of PV and no target."""
+    pv = _make_technology("New PV", "Sun", 1, invest_cost=1.0e5, invest_max_power=0.0)
+    zone = _make_zone("Z", technology="Solar", target_bus=0, max_capacity_mw=200.0,
+                      line_cost_per_mw_km=1.0, transformer_cost_per_mw=1000.0,
+                      allowed_technologies={"new_pv": 200.0})
+    a = _system("A", 40.0, tmp_path).model_copy(update={
+        "target_re_penetration": 0.6, "technologies": {"new_pv": pv},
+        "development_zones": [zone]})
+    b = _system("B", 80.0, tmp_path).model_copy(update={"target_re_penetration": 0.0,
+                                                        "min_annual_increment": 0.0})
+    return _make_esfex_config(a, systems={"A": a, "B": b},
+                              meta_network=MetaNetworkConfig(systems=["A", "B"]),
+                              simulation_mode="development",
+                              temporal=TemporalConfig(resolution_hours=24,
+                                                      rolling_horizon_hours=720, overlap_hours=0),
+                              master_problem=MasterProblemConfig())
+
+
+@pytest.mark.julia
+def test_a_development_zone_counts_for_its_own_system(tmp_path, monkeypatch):
+    """The zones' nodes come after every system's, and the master took all
+    of them as the last system's: the PV of A's zone counted in B's share,
+    and A's target was never met."""
+    from esfex.bridge import adapters
+
+    plans = []
+    solution = adapters.MasterProblemAdapter._convert_single_result
+
+    def keep(self, *args, **kwargs):
+        plans.append(solution(self, *args, **kwargs))
+        return plans[-1]
+
+    monkeypatch.setattr(adapters.MasterProblemAdapter, "_convert_single_result", keep)
+    orch = Orchestrator(_with_a_zone_in_a(tmp_path), output_dir=tmp_path / "out")
+    orch.run(years=2, master_only=True)
+    assert [(r[0], r[1], r[2], r[7]) for r in orch._master_re_ranges] == [
+        ("A", 1, 1, [3]), ("B", 2, 1, [])]
+    # As the dispatch has them
+    assert orch._dispatch_system_nodes(2025, orch._num_nodes) == [("A", [0, 2]), ("B", [1])]
+    shares = plans[-1]["re_penetration_by_system"]
+    assert shares["A"][-1] == pytest.approx(0.6, abs=1e-3)
+    assert shares["B"][-1] == pytest.approx(0.8, abs=1e-3)
+    # The results of each system have its zones too
+    mapping = orch._build_system_unit_mapping()
+    assert {name: m["nodes"] for name, m in mapping.items()} == {"A": [0, 2], "B": [1]}
+    path = tmp_path / "alternatives.h5"
+    h5py.File(path, "w").close()
+    orch._export_mga_to_hdf5({
+        "num_alternatives": 1, "slack_fraction": 0.05, "optimal_cost": 1.0,
+        "alternatives": [{"alternative_id": 0, "is_optimal": True, "cost": 1.0,
+                          "diversity_objective": None,
+                          "solution": {2025: {"tech_investment": {"tech_0_2": 25.0}}}}],
+    }, [2025], path)
+    with h5py.File(path) as h5:
+        a = h5["mga/systems/A"]
+        assert a.attrs["nodes"].tolist() == [0, 2]
+        assert a["alternative_0/tech_investment"][:].tolist() == [[[0.0, 25.0]]]

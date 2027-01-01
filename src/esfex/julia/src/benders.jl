@@ -397,8 +397,7 @@ service that year at one of its buses, or a renewable candidate technology.
 """
 function benders_has_renewables(input::MasterProblemInput, s::Int, y_idx::Int)
     any(is_renewable_unit, input.technologies) && return true
-    sr = master_systems(input)[s]
-    buses = sr.first_bus:(sr.first_bus + sr.num_buses - 1)
+    buses = system_buses(master_systems(input)[s])
     return any(is_renewable_unit(gen) && any(b -> generator_in_year(input, g, b, y_idx), buses)
                for (g, gen) in enumerate(input.generators))
 end
