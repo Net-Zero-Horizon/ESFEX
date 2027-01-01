@@ -168,9 +168,10 @@ class TestHdf5Writer:
 
     def test_inter_system_flows_map_buses_to_nodes(self, tmp_path):
         orch = _create_orchestrator(tmp_path=tmp_path)
-        orch._bus_to_node = [0, 0, 1, 1]
-        mapping = {"A": {"node_offset": 0, "node_count": 1},
-                   "B": {"node_offset": 1, "node_count": 1}}
+        # Bus 4 is a development zone of A: its node comes after B's
+        orch._bus_to_node = [0, 0, 1, 1, 2]
+        mapping = {"A": {"node_offset": 0, "node_count": 1, "nodes": [0, 2]},
+                   "B": {"node_offset": 1, "node_count": 1, "nodes": [1]}}
         path = tmp_path / "sys.h5"
         with h5py.File(path, "w") as f:
             f.create_group("inter_system").create_group("detailed_results")
@@ -179,7 +180,8 @@ class TestHdf5Writer:
                 g.create_group(name)
         result = YearResults(year=2025, objective=0.0, solve_time=0.0, feasible=True,
                              power_flow={(1, 2): np.array([5.0, 6.0]),
-                                         (0, 1): np.array([9.0, 9.0])})
+                                         (0, 1): np.array([9.0, 9.0]),
+                                         (4, 0): np.array([7.0, 7.0])})
         with patch.object(orch, "_build_system_unit_mapping", return_value=mapping):
             orch._append_year_per_system(path, result)
         with h5py.File(path, "r") as f:
@@ -187,6 +189,7 @@ class TestHdf5Writer:
             # Bus 1 (node 0, A) -> bus 2 (node 1, B). Bus indices used to be
             # read as node indices: bus 1 looked like system B, bus 2 like
             # no system, and the flow was lost.
+            # What a zone sends to its own system crosses no border.
             assert list(flows) == ["A_to_B"]
             np.testing.assert_array_equal(flows["A_to_B"][()], [5.0, 6.0])
 

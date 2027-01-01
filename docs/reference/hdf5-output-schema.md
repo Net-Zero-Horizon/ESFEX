@@ -924,7 +924,9 @@ When near-optimal alternative generation is enabled (`master_problem.mga.enabled
     │   └── ... (same datasets as alternative_0)
     ├── alternative_K/
     └── systems/{name}/                 # Multi-system runs only
-        ├── @node_offset, @node_count
+        ├── @node_offset, @node_count   # the system's own nodes
+        ├── @nodes                      # node of each column of its slices:
+        │                               # its own and its development zones'
         ├── generator_names, battery_names
         └── alternative_N/              # @cost, @gini_nodes, @gini_technologies;
                                         # system slices of the datasets

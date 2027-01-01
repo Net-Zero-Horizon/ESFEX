@@ -11,7 +11,7 @@ A zone captures:
 - **Interconnection cost**: line + transformer cost per MW, from the zone to the bus it connects to.
 - **Technology scope**: which generators, technologies and storage the zone applies to.
 
-Zones work in single-node, multi-node and multi-system runs. When several systems are merged, a zone's technology and unit keys become `<system>__<key>` like the rest of the merged configuration, and its `target_bus` follows the merged bus numbering.
+Zones work in single-node, multi-node and multi-system runs. When several systems are merged, a zone's technology and unit keys become `<system>__<key>` like the rest of the merged configuration, and its `target_bus` follows the merged bus numbering. A zone belongs to its own system, in the plan and in the dispatch: what is built there counts for that system's renewable target, growth cap, curtailment limit and CO₂ budget.
 
 ---
 

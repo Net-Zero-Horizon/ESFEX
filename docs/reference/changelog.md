@@ -467,6 +467,18 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **A development zone counts for its own system in the plan.** In a run of
+  several systems, the nodes of the development zones come after those of
+  every system, and the plan took all of them as the last system's: what was
+  built in the zone of another system counted for the last one's renewable
+  target, growth cap and curtailment limit. The dispatch already gave each
+  zone to its system. In a case of two systems, with a target of 60 % for the
+  first and new solar possible only in its zone, the plan left it at 40 %,
+  paid the shortfall and gave the second one the solar; with the same
+  capacity built, the first now reaches its 60 %. The results of each system
+  in the alternative plans, and the flows between systems of the results
+  file, follow the same rule. Runs of one system, or without development
+  zones, do not change.
 - **Storage and reservoir rows without a family in the report of binding
   constraints.** The rows of the batteries' reserve, the minimum state of
   charge of a battery technology and the daily balance of a reservoir

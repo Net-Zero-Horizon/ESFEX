@@ -256,7 +256,7 @@ struct MasterProblemInput
     initial_re_penetration::Float64
     min_re_increment::Float64                   # Floor initial + y × min, up to the target (RE-3a)
     max_re_increment::Float64                   # Cap on the yearly growth of renewable generation over demand (RE-3b)
-    system_node_ranges::Vector{SystemNodeRange} # Per system: buses, initial RE share, own target and yearly increments
+    system_node_ranges::Vector{SystemNodeRange} # Per system: buses (its range and its zones'), initial RE share, own target and yearly increments
     # Representative days
     temporal_resolution_hours::Int
     representative_days_per_year::Int

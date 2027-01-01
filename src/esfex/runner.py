@@ -4720,6 +4720,16 @@ class Orchestrator:
         return (float(system.target_re_penetration or 0.0),
                 float(system.min_annual_increment), float(system.max_annual_increment))
 
+    def _system_re_ranges(self, initial_re: dict[str, float]) -> list[tuple]:
+        """The systems of a merged run as the master takes them
+        (``system_node_ranges``, nodes 1-indexed): name, first node, number of
+        nodes, the initial share of *initial_re*, the RE policy
+        (``_system_re_policy``) and the nodes of its development zones, which
+        come after every system's. Empty with one system."""
+        return [(s.system, s.first_node + 1, s.num_nodes, initial_re[s.system],
+                 *self._system_re_policy(s.system), [n + 1 for n in s.extra_nodes])
+                for s in self.primary_system.merged_systems]
+
     def _re_target_paths(self, years: list[int], ranges: list[tuple],
                          initial_re: float) -> list[list[float]]:
         """Each system's RE target in each of *years* (RE-1), a list per
@@ -5242,20 +5252,8 @@ class Orchestrator:
 
             # Per-system initial RE and system_node_ranges
             per_system_initial_re = self._calculate_per_system_initial_re(first_year_demand)
-            system_node_ranges: list[tuple] = []
-            if self._system_node_offsets and len(self._system_node_offsets) > 1:
-                sys_names = list(self._system_node_offsets.keys())
-                for i, sname in enumerate(sys_names):
-                    off = self._system_node_offsets[sname]
-                    if i + 1 < len(sys_names):
-                        cnt = list(self._system_node_offsets.values())[i + 1] - off
-                    else:
-                        cnt = num_nodes - off
-                    sys_init_re = per_system_initial_re.get(sname, overall_initial_re)
-                    # (name, first_bus_1indexed, num_buses, initial_re,
-                    # target_re, min_inc, max_inc)
-                    system_node_ranges.append((sname, off + 1, cnt, sys_init_re,
-                                               *self._system_re_policy(sname)))
+            system_node_ranges = self._system_re_ranges(per_system_initial_re)
+            if system_node_ranges:
                 logger.debug(f"Per-system RE: {per_system_initial_re}")
             # Each system's RE path, for the summary table
             self._master_re_ranges = system_node_ranges
@@ -6387,18 +6385,8 @@ class Orchestrator:
 
             # Per-system RE for foresight mode
             foresight_per_system_re = self._calculate_per_system_initial_re(first_year_demand)
-            foresight_sys_ranges: list[tuple] = []
-            if self._system_node_offsets and len(self._system_node_offsets) > 1:
-                sys_names = list(self._system_node_offsets.keys())
-                for i, sname in enumerate(sys_names):
-                    off = self._system_node_offsets[sname]
-                    if i + 1 < len(sys_names):
-                        cnt = list(self._system_node_offsets.values())[i + 1] - off
-                    else:
-                        cnt = first_year_demand.shape[1] - off
-                    sys_init_re = foresight_per_system_re.get(sname, initial_re)
-                    foresight_sys_ranges.append((sname, off + 1, cnt, sys_init_re,
-                                                 *self._system_re_policy(sname)))
+            foresight_sys_ranges = self._system_re_ranges(foresight_per_system_re)
+            if foresight_sys_ranges:
                 logger.debug(f"Per-system initial RE (foresight): {foresight_per_system_re}")
             # Each system's RE path, for the summary table
             self._master_re_ranges = foresight_sys_ranges
@@ -6909,9 +6897,9 @@ class Orchestrator:
                     sg = systems_grp.create_group(sname)
                     sg.attrs["node_offset"] = smap["node_offset"]
                     sg.attrs["node_count"] = smap["node_count"]
-
-                    off = smap["node_offset"]
-                    cnt = smap["node_count"]
+                    # The node of each column of the slices
+                    nodes = smap["nodes"]
+                    sg.attrs["nodes"] = nodes
 
                     # Filter technologies belonging to this system
                     sys_tech_indices: list[int] = []
@@ -6937,32 +6925,32 @@ class Orchestrator:
                         if "tech_investment" in src_grp:
                             full = src_grp["tech_investment"][:]
                             if sys_tech_indices:
-                                sliced = full[:, sys_tech_indices, :][:, :, off:off + cnt]
+                                sliced = full[:, sys_tech_indices, :][:, :, nodes]
                                 alt_grp.create_dataset("tech_investment", data=sliced)
 
                         # Battery tech power investments
                         if "bat_tech_power_investment" in src_grp:
                             full = src_grp["bat_tech_power_investment"][:]
                             if sys_bat_tech_indices:
-                                sliced = full[:, sys_bat_tech_indices, :][:, :, off:off + cnt]
+                                sliced = full[:, sys_bat_tech_indices, :][:, :, nodes]
                                 alt_grp.create_dataset("bat_tech_power_investment", data=sliced)
 
                         # Battery tech capacity investments
                         if "bat_tech_capacity_investment" in src_grp:
                             full = src_grp["bat_tech_capacity_investment"][:]
                             if sys_bat_tech_indices:
-                                sliced = full[:, sys_bat_tech_indices, :][:, :, off:off + cnt]
+                                sliced = full[:, sys_bat_tech_indices, :][:, :, nodes]
                                 alt_grp.create_dataset("bat_tech_capacity_investment", data=sliced)
 
                         # The system's own equity of builds
-                        tech_mw = (src_grp["tech_investment"][:][:, sys_tech_indices, off:off + cnt]
-                                   .sum(axis=0) if sys_tech_indices else np.zeros((0, cnt)))
+                        tech_mw = (src_grp["tech_investment"][:][:, sys_tech_indices, :][:, :, nodes]
+                                   .sum(axis=0) if sys_tech_indices else np.zeros((0, len(nodes))))
                         bat_mw = (src_grp["bat_tech_power_investment"][:][
-                                      :, sys_bat_tech_indices, off:off + cnt].sum(axis=0)
-                                  if sys_bat_tech_indices else np.zeros((0, cnt)))
+                                      :, sys_bat_tech_indices, :][:, :, nodes].sum(axis=0)
+                                  if sys_bat_tech_indices else np.zeros((0, len(nodes))))
                         alt_grp.attrs["gini_nodes"] = gini_coefficient(
                             tech_mw.sum(axis=0) + bat_mw.sum(axis=0),
-                            None if node_demand is None else node_demand[off:off + cnt])
+                            None if node_demand is None else node_demand[nodes])
                         alt_grp.attrs["gini_technologies"] = gini_coefficient(
                             np.concatenate([tech_mw.sum(axis=1), bat_mw.sum(axis=1)]))
 
@@ -6971,7 +6959,7 @@ class Orchestrator:
                             full = src_grp["cumulative_gen_capacity"][:]
                             sys_g_idxs = smap["gen_indices"]
                             if sys_g_idxs:
-                                sliced = full[:, sys_g_idxs, :][:, :, off:off + cnt]
+                                sliced = full[:, sys_g_idxs, :][:, :, nodes]
                                 alt_grp.create_dataset("cumulative_gen_capacity", data=sliced)
 
                     # Store per-system gen/bat names
@@ -10008,7 +9996,9 @@ class Orchestrator:
         dict
             ``{system_name: {"gen_indices": [...], "bat_indices": [...],
             "gen_names": [...], "bat_names": [...],
-            "node_offset": int, "node_count": int}}``
+            "node_offset": int, "node_count": int, "nodes": [...]}}``:
+            ``nodes`` adds to the system's own nodes those of its
+            development zones, which come after every system's
         """
         if not self._system_node_offsets or len(self._system_node_offsets) <= 1:
             # Single system — everything belongs to it
@@ -10024,25 +10014,18 @@ class Orchestrator:
                     "bat_names": list(self._bat_names),
                     "node_offset": 0,
                     "node_count": nn,
+                    "nodes": list(range(nn)),
                 }
             }
 
         sys_names = list(self._system_node_offsets.keys())
-
-        # Compute node counts from offsets + total
-        total_nodes = self.primary_system.nodes.num_nodes or 1
-        sys_info: dict[str, dict] = {}
-        for i, sname in enumerate(sys_names):
-            off = self._system_node_offsets[sname]
-            if i + 1 < len(sys_names):
-                cnt = list(self._system_node_offsets.values())[i + 1] - off
-            else:
-                cnt = total_nodes - off
-            sys_info[sname] = {
+        sys_info: dict[str, dict] = {
+            s.system: {
                 "gen_indices": [], "bat_indices": [],
                 "gen_names": [], "bat_names": [],
-                "node_offset": off, "node_count": cnt,
-            }
+                "node_offset": s.first_node, "node_count": s.num_nodes,
+                "nodes": s.nodes,
+            } for s in self.primary_system.merged_systems}
 
         def _match_system(name: str) -> str | None:
             """Extract system name from unit display name."""
@@ -11439,7 +11422,7 @@ class Orchestrator:
                 # Build node→system lookup
                 node_to_sys: dict[int, str] = {}
                 for sname, smap in mapping.items():
-                    for n in range(smap["node_offset"], smap["node_offset"] + smap["node_count"]):
+                    for n in smap["nodes"]:
                         node_to_sys[n] = sname
 
                 # Aggregate flows between system pairs. power_flow is keyed

@@ -2993,7 +2993,8 @@ its own RE policy, as the system's configuration sets it: the target of the
 last year (`target_re_penetration`) and the least and most its share may
 grow a year (`min_annual_increment`, `max_annual_increment`). A policy field
 that is NaN (the four-argument constructor) takes the master input's value
-(`master_systems`).
+(`master_systems`). `extra_buses` are its buses out of the range: those of
+its development zones, which come after the buses of every system.
 """
 struct SystemNodeRange
     name::String
@@ -3003,9 +3004,22 @@ struct SystemNodeRange
     target_re::Float64          # NaN: the input's target_re_penetration
     min_re_increment::Float64   # NaN: the input's min_re_increment
     max_re_increment::Float64   # NaN: the input's max_re_increment
+    extra_buses::Vector{Int}
 end
+SystemNodeRange(name, first_bus, num_buses, initial_re, target_re, min_re_increment,
+                max_re_increment) =
+    SystemNodeRange(name, first_bus, num_buses, initial_re, target_re, min_re_increment,
+                    max_re_increment, Int[])
 SystemNodeRange(name, first_bus, num_buses, initial_re) =
     SystemNodeRange(name, first_bus, num_buses, initial_re, NaN, NaN, NaN)
+
+"""
+    system_buses(system::SystemNodeRange) -> Vector{Int}
+
+The buses of a system: its range and its `extra_buses`.
+"""
+system_buses(system::SystemNodeRange) =
+    [system.first_bus:(system.first_bus + system.num_buses - 1); system.extra_buses]
 
 struct MasterProblemInput
     # Planning horizon
