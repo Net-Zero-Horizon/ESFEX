@@ -10409,6 +10409,13 @@ class Orchestrator:
                     nn = sys.nodes.num_nodes or int(math.sqrt(len(sys.nodes.nodes_connections)))
                     subsys_node_counts.append(nn)
                 f.attrs["subsystem_node_counts"] = subsys_node_counts
+                # The system (index in subsystem_names) of each node of a
+                # development zone; they come after every system's nodes
+                zone_nodes = range(sum(subsys_node_counts), num_nodes)
+                if zone_nodes:
+                    system_of = {n: i for i, s in enumerate(self.primary_system.merged_systems)
+                                 for n in s.extra_nodes}
+                    f.attrs["zone_node_subsystem"] = [system_of.get(n, 0) for n in zone_nodes]
 
             # ==============================================================
             # SYSTEM CONFIGURATION (static, written once)

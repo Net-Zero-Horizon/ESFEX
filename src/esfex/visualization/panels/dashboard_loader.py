@@ -31,7 +31,7 @@ from esfex.visualization.panels.results_charts import (
     _open_summary_results,
     _open_system_config,
     _sorted_scenarios,
-    _system_node_range as _system_node_range_root,
+    _system_nodes,
     _DATASET_T,
     _GROUP_T,
 )
@@ -1205,10 +1205,14 @@ class DashboardLoader:
 
         # A subsystem's scenario is a view whose node axis is already this
         # system's nodes (``_open_scenario``); the configs' per-node lists
-        # stay global, so its row k is global node ``node0 + k``. The root
+        # stay global, so its row k is global node ``nodes[k]``. The root
         # (single system) and a legacy per-system mirror are read as is.
-        rng = self._system_node_range(f, bp)
-        node0 = rng[0] if (rng is not None and isinstance(sc, _SlicedScenarioView)) else 0
+        nodes = _system_nodes(f, bp)
+        sliced = nodes is not None and isinstance(sc, _SlicedScenarioView)
+
+        def _node(k: int) -> int:
+            return int(nodes[k]) if sliced else k
+
         tres = int(f.attrs.get("temporal_resolution_hours", 1))
 
         from esfex.models.financial_analysis import (
@@ -1261,14 +1265,12 @@ class DashboardLoader:
             if arr.ndim < 2:
                 # Treat as node-0 series.
                 energy_by_node = np.array([float(np.nansum(arr)) * tres])
-                lo = 0
             else:
                 energy_by_node = np.nansum(arr, axis=1) * tres
-                lo = node0
             # Share of the year these steps cover (fixed O&M is $/MW·yr)
             year_share = arr.shape[-1] * tres / HOURS_STD_YEAR
             for k, e in enumerate(energy_by_node):
-                n = lo + k
+                n = _node(k) if arr.ndim >= 2 else 0
                 # Fixed O&M on the power in service, whether or not it ran
                 fix_c += (self._attr_at_node(cfg, "fixed_cost", n)
                           * self._attr_at_node(cfg, "rated_power", n) * year_share)
@@ -1302,8 +1304,8 @@ class DashboardLoader:
                     if st == 0:
                         continue
                     startup_c += float(st) * self._attr_at_node(
-                        cfg, "start_up_cost", node0 + k
-                    ) / num_units_at(ds, node0 + k)
+                        cfg, "start_up_cost", _node(k)
+                    ) / num_units_at(ds, _node(k))
 
         # Battery maintenance: (charge + discharge) × per-node coeff.
         # (A set gave an arbitrary order, paired with bat_cfgs by position.)
@@ -1316,22 +1318,20 @@ class DashboardLoader:
             if d_arr.ndim == 2:
                 share = d_arr.shape[-1] * tres / HOURS_STD_YEAR
                 for k in range(d_arr.shape[0]):
-                    fix_c += (self._attr_at_node(cfg, "fixed_cost", node0 + k)
-                              * self._attr_at_node(cfg, "MaxDischargePower", node0 + k)
+                    fix_c += (self._attr_at_node(cfg, "fixed_cost", _node(k))
+                              * self._attr_at_node(cfg, "MaxDischargePower", _node(k))
                               * share)
             for arr in (c_arr, d_arr):
                 if arr.size == 0:
                     continue
                 if arr.ndim < 2:
                     energy_by_node = np.array([float(np.nansum(arr)) * tres])
-                    lo = 0
                 else:
                     energy_by_node = np.nansum(arr, axis=1) * tres
-                    lo = node0
                 for k, e in enumerate(energy_by_node):
                     if e == 0:
                         continue
-                    n = lo + k
+                    n = _node(k) if arr.ndim >= 2 else 0
                     bat_maint_c += float(e) * self._attr_at_node(
                         cfg, "maintenance_cost", n
                     )
@@ -1343,7 +1343,7 @@ class DashboardLoader:
             inv_cost = sum(
                 usd for _, node, usd in year_outlay(
                     f, sc_key, _load_tech_configs(f, ""), _load_bat_tech_configs(f, ""))
-                if rng is None or rng[0] <= node < rng[1])
+                if nodes is None or node in nodes)
 
         components = {
             "fuel_cost": fuel_c,
@@ -1668,26 +1668,6 @@ class DashboardLoader:
             "series": series,
         }
 
-    def _system_node_range(self, f: h5py.File, bp: str) -> Optional[tuple[int, int]]:
-        """Global node index range [lo, hi) owned by the system behind
-        ``bp`` (e.g. ``systems/Mainland``), from the run's subsystem offsets.
-        Returns None for single-system runs (→ use all nodes)."""
-        if not bp:
-            return None
-        name = bp.split("/")[-1]
-        a = f.attrs
-        names = a.get("subsystem_names")
-        offs = a.get("subsystem_offsets")
-        counts = a.get("subsystem_node_counts")
-        if names is None or offs is None or counts is None:
-            return None
-        names = [n.decode() if isinstance(n, bytes) else str(n) for n in names]
-        try:
-            i = names.index(name)
-        except ValueError:
-            return None
-        return (int(offs[i]), int(offs[i]) + int(counts[i]))
-
     def _investment_mw(self, f: h5py.File, bp: str, year: int) -> Optional[float]:
         # Legacy/dispatch layout: dedicated investment datasets under the
         # (possibly per-system) scenario group.
@@ -1710,11 +1690,11 @@ class DashboardLoader:
         # model as per-scenario attrs ``investment_*_power_{t}_{n}`` keyed
         # by global node index. Per-system scenarios carry none, so read
         # the root and attribute each node-indexed addition to this system
-        # via its subsystem node range.
+        # via its nodes.
         root_path = f"detailed_results/year_{year}_threshold_0"
         if root_path not in f:
             return None
-        rng = self._system_node_range(f, bp)
+        nodes = _system_nodes(f, bp)
         total, found = 0.0, False
         for attr_key, attr_val in f[root_path].attrs.items():
             if not attr_key.startswith("investment_") or "_power_" not in attr_key:
@@ -1724,7 +1704,7 @@ class DashboardLoader:
                 val = float(attr_val)
             except (TypeError, ValueError):
                 continue
-            if rng is not None and not (rng[0] <= node < rng[1]):
+            if nodes is not None and node not in nodes:
                 continue
             total += val
             found = True

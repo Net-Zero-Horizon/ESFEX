@@ -69,9 +69,10 @@ These attributes describe how to slice the global block per system. They are wri
 | `num_systems` | int | Number of subsystems |
 | `subsystem_names` | string[] | e.g. `["Island", "Mainland"]` |
 | `subsystem_offsets` | int[] | Starting node index of each subsystem |
-| `subsystem_node_counts` | int[] | Number of nodes in each subsystem |
+| `subsystem_node_counts` | int[] | Number of nodes in each subsystem, without its development zones |
+| `zone_node_subsystem` | int[] | Runs with development zones only: index in `subsystem_names` of the system of each zone node. The zone nodes come after every subsystem's nodes |
 
-The Studio results viewer (`_open_scenario` and `_system_node_range` in `esfex/visualization/panels/results_charts.py`) uses these to derive a per-system view from the global block — e.g. to extract the mainland's nodes from a `(10, T)` global array, it slices `[1:10, :]`.
+The Studio results viewer (`_open_scenario` and `_system_nodes` in `esfex/visualization/panels/results_charts.py`) uses these to derive a per-system view from the global block — e.g. to extract the mainland's nodes from a `(10, T)` global array, it slices `[1:10, :]`, and adds the rows of the mainland's development zones.
 
 ### Inside `detailed_results/year_YYYY_threshold_0/`
 

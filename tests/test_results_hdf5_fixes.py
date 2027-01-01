@@ -270,7 +270,7 @@ class TestDemandReaders:
         node_step = np.arange(6.0).reshape(3, 2)
         with h5py.File(self._file(tmp_path, node_step.T, new=False), "r") as f:
             sc = f["detailed_results/year_2025_threshold_0"]
-            view = rc._SlicedScenarioView(sc, 1, 3, "B")      # nodes 1-2
+            view = rc._SlicedScenarioView(sc, np.array([1, 2]), "B")
             np.testing.assert_array_equal(rc._demand_node_hours(view), node_step[1:3])
 
 
