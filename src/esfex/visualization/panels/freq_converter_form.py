@@ -225,7 +225,7 @@ class FreqConverterForm(QWidget):
         outer.addStretch()
 
     def load_element(self, element_id: str):
-        # Strip system prefix if present (e.g. "Cuba/5" → "5")
+        # Strip system prefix if present (e.g. "Mainland/5" → "5")
         raw_id = element_id.rsplit("/", 1)[-1] if "/" in element_id else element_id
         try:
             idx = int(raw_id)

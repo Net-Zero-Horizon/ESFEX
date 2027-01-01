@@ -152,7 +152,7 @@ Press `Escape` to cancel the current drawing operation and return to selection m
 
 Typical session steps:
 
-1. **Create a system** -- Click **Add System** and enter a name (e.g., "Cuba_Western_Grid"). The system starts with one node, "Node 0".
+1. **Create a system** -- Click **Add System** and enter a name (e.g., "Western_Grid"). The system starts with one node, "Node 0".
 2. **Add nodes** -- Right-click **Nodes > Add Node** in the tree for each additional region. In each node's form, click **Place** next to *Centroid* and click the map to give the node a geographic reference, and load its demand in the **Demand** tab.
 3. **Place buses** -- Use **Bus** mode to place the high-voltage buses of the network. A bus belongs to the node whose centroid is nearest.
 4. **Connect buses** -- Use **Line** mode: click a bus, optionally click waypoints, then click the destination bus.

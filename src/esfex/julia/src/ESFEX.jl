@@ -128,11 +128,13 @@ end
 
 # The optimize hook of a model ESFEX builds (`solver_model`). The hook of
 # quadratic line losses (`optimize_line_losses!`) replaces it, syncs too and
-# adds the SCOPF's limits in each of its solves
+# adds the SCOPF's limits and the master's line limits in each of its solves
 function optimize_synced!(model; kwargs...)
     sync_highs_threads!(model)
-    return optimize_contingencies!(model; kwargs...) do
-        JuMP.optimize!(model; ignore_optimize_hook = true, kwargs...)
+    return optimize_on_demand!(model) do
+        optimize_contingencies!(model; kwargs...) do
+            JuMP.optimize!(model; ignore_optimize_hook = true, kwargs...)
+        end
     end
 end
 
@@ -151,7 +153,7 @@ does not take natively then fails when it is added, instead of being
 reformulated without notice. The bridge layer also passed the model to the
 solver row by row instead of in one piece; with JuMP 1.30, MOI 1.51 and
 HiGHS.jl 1.23 that copy grew with the square of the model (32 s for a week
-of Cuba, 130 s for two). The AC formulations keep them, and so does any
+of one case, 130 s for two). The AC formulations keep them, and so does any
 solver outside the LP/MIP list: Clarabel and SCS take only cones, so the
 linear constraints reach them through bridges, and the cones of the conic
 relaxations are not native to every solver they run on.
@@ -185,6 +187,15 @@ include("conic_scaling.jl")
 # applied at the end of a model build). Must precede the builders that call it.
 include("user_constraints.jl")
 
+# Limits on one variable, as bounds where they hold no variable
+include("limit_bounds.jl")
+
+# Stored energy behind a battery's reserve, written where a solution lacks it
+include("battery_reserve.jl")
+
+# A model's solution read from its solver once, values kept by variable
+include("solved_values.jl")
+
 # Include model components
 include("line_losses.jl")
 include("transmission_dc.jl")
@@ -192,6 +203,7 @@ include("transmission_ac.jl")
 include("transmission_acopf.jl")
 include("power_system.jl")
 include("contingency_limits.jl")   # post-contingency limits of the SCOPF
+include("line_limits.jl")   # line limits of the master, written when a flow passes them
 include("primary_energy.jl")
 include("committed_steps.jl")
 include("master_problem.jl")
@@ -295,7 +307,7 @@ export extract_master_solution_from_benders
 export calculate_target_ratios, select_representative_days
 export representative_day_offsets, representative_day_ratios, select_matching_days,
        master_rep_day_offsets, master_rep_days, re_cap_exemption,
-       critical_day_plan, representative_day_weights, master_day_plan,
+       critical_day_plan, nearest_modelled_day, representative_day_weights, master_day_plan,
        master_storage_firm_hours
 export build_cumulative_capacity_expressions
 
@@ -524,9 +536,9 @@ The smaller of `time_limit` and `cap`; `cap` when `time_limit` sets no limit
 capped_time_limit(time_limit::Real, cap::Real) =
     Float64(has_time_limit(time_limit) ? min(time_limit, cap) : cap)
 
-# The `version` line of this package's Project.toml. Read from the file: the
-# Python side loads this module with `include`, where `pkgversion` has no
-# package to ask.
+# The `version` line of this package's Project.toml. Read from the file: it
+# holds too when the module is loaded from its source file (`include`), where
+# `pkgversion` has no package to ask.
 const ESFEX_VERSION = let project = joinpath(dirname(@__DIR__), "Project.toml")
     include_dependency(project)
     found = match(r"^version\s*=\s*\"([^\"]+)\""m, read(project, String))
@@ -552,5 +564,8 @@ export solve_acopf
 
 # Julia logs → the Python logger
 export CallbackLogger, set_log_callback, flush_log_queue
+
+# The example case planned and dispatched while the package precompiles
+include("precompile_workload.jl")
 
 end # module ESFEX

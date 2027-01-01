@@ -487,6 +487,30 @@ class TestCreateGenerator:
         inst = next(iter(state.generators.values()))
         assert inst.rated_power == 50.0
 
+    @pytest.mark.parametrize("fuel,gen_type,declared", [
+        ("solar", "Renewable", False), ("wind", "Renewable", False),
+        ("hydro", "Renewable", True), ("biomass", "Renewable", True),
+        ("gas", "Non-renewable", True), ("coal", "Non-renewable", True),
+        ("nuclear", "Non-renewable", True),
+    ])
+    def test_reservable_follows_the_class(self, fuel, gen_type, declared):
+        """Every plant was created reservable, solar and wind included."""
+        state = _make_state()
+        gmb._create_generator(
+            state, _feat("generator", name="G1", capacity_mw=10.0, fuel=fuel, gen_type=gen_type),
+            5.0, ParseResult(), {}, None)
+        assert next(iter(state.generators.values())).reservable is declared
+
+    def test_reservable_follows_the_mapped_fuel(self):
+        state = _make_state()
+        gmb._create_generator(
+            state, _feat("generator", name="G1", capacity_mw=10.0, fuel="solar",
+                         gen_type="Renewable"),
+            5.0, ParseResult(), {}, None,
+            fuel_remap={"solar": "Sun"}, tech_remap={("PV", "Sun"): "tech_0"})
+        inst = next(iter(state.generators.values()))
+        assert inst.fuel == "Sun" and inst.reservable is False
+
     def test_fuel_remap_applied(self):
         state = _make_state()
         result = ParseResult()
@@ -958,8 +982,8 @@ class TestBuildGridFromFeatures:
 class TestOSMFetcherTiling:
     """OSM fetcher splits large regions into tiles and treats a server-side
     timeout (HTTP 200 + 'runtime error' remark) as a retryable failure rather
-    than a silently empty success. Regression for the all-of-Japan Grid Builder
-    timeout."""
+    than a silently empty success. Regression for the timeout of a Grid Builder
+    fetch of a whole country."""
 
     def _fetcher(self, bounds):
         from esfex.visualization.workflows.grid_mapping_fetchers import (
@@ -1288,7 +1312,7 @@ class TestOSMFeatureReduction:
             self._gf(feature_type="generator", name="sized", fuel="Solar",
                      capacity_mw=10.0,
                      raw_tags={"power": "generator", "generator:source": "solar"}),
-            # thermal generator with no capacity (e.g. Cuba) -> kept (not solar)
+            # thermal generator with no capacity -> kept (not solar)
             self._gf(feature_type="generator", name="thermal", fuel="Gas",
                      capacity_mw=0.0,
                      raw_tags={"power": "generator", "generator:source": "gas"}),
@@ -1300,7 +1324,7 @@ class TestOSMFeatureReduction:
         assert {"farm", "sized", "thermal", "ss"} <= names
 
     def test_a_dense_country_keeps_its_plants(self):
-        """The fetch kept 25,000 features, the network first: Japan's 39,634
+        """The fetch kept 25,000 features, the network first: one country's 39,634
         network elements left no room for any of its OSM plants."""
         feats = [self._gf(feature_type="substation", name=f"ss{i}",
                           voltage_kv=275.0) for i in range(26000)]
@@ -1871,7 +1895,7 @@ class TestVoltageConsistency:
     @staticmethod
     def _two_sites(lines):
         """A 230 kV yard and a 138 kV substation 620 m apart in one node
-        (San Pedro de Macorís, finding 24 of the Caribbean case), each with
+        each with
         a far bus of its level that ``lines`` may tie it to."""
         from esfex.visualization.data.gui_model import GuiTransmissionLine
         buses = {
@@ -1892,7 +1916,7 @@ class TestVoltageConsistency:
 
     def test_separate_sites_already_connected_get_no_transformer(self):
         # Each level reaches the grid on its own lines, and the far node
-        # ties them: a transformer at San Pedro would invent a path
+        # ties them: a transformer at the near node would invent a path
         state = self._two_sites([("y230", "f230"), ("s138", "f138")])
         added = gmb._connect_colocated_voltage_levels(state, ParseResult(), 1.0)
         assert added == 1                      # the far node's own site, 22 m
@@ -1921,12 +1945,12 @@ class TestVoltageConsistency:
         return ("y230", "s138") in {(t.from_bus, t.to_bus) for t in state.transformers}
 
     def test_the_line_ends_of_one_large_station_get_its_transformer(self):
-        """A Korean 345 kV station OSM tags with that level alone: its 154 kV
+        """A 345 kV station OSM tags with that level alone: its 154 kV
         lines end up to 1 km from its centre, with no other substation there."""
         assert self._tied(self._station(230.0))
 
     def test_a_substation_of_its_own_keeps_the_lower_level_apart(self):
-        # San Pedro de Macorís: each level has its own substation in the data
+        # Each level has its own substation in the data
         other = self._station(138.0)
         other.latitude, other.longitude = 18.4933, -69.3437
         assert not self._tied(self._station(230.0), other)
@@ -2186,8 +2210,8 @@ class TestGeneratorCapacityGuard:
 
 class TestFrequencyConsistency:
     """Every bus gets a mains frequency, and what the data states is kept.
-    A majority vote per AC area turned Japan's west to 50 Hz, overwriting
-    1,914 buses tagged 60 Hz, because a few branches join the two sides."""
+    A majority vote per AC area overwrote 1,914 buses tagged 60 Hz
+    with 50 Hz in one build, because a few branches join the two sides."""
 
     @staticmethod
     def _state():
@@ -2248,7 +2272,7 @@ class TestFrequencyConsistency:
         assert lines["L2"] == 60.0 and lines["L3"] == 50.0
 
     def test_sources_without_frequency_do_not_turn_a_60hz_grid_to_50hz(self):
-        """Cuba is a 60 Hz grid. WRI/GEM plants and lines without tags carry
+        """The place is a 60 Hz grid. WRI/GEM plants and lines without tags carry
         no frequency; they used to carry the GridFeature default of 50 Hz,
         their buses outvoted the 60 Hz substations, and the whole build
         (buses, lines, generators) ended up at 50 Hz."""
@@ -2353,7 +2377,7 @@ class TestStatedFrequency:
 class TestLinesWithoutVoltage:
     """The network is built from the lines whose voltage the data states.
     Lines without one took it by inference: at the level of the substation
-    at their end they doubled the transmission grid (Cuba's 110 kV level at
+    at their end they doubled the transmission grid (one 110 kV level at
     10,323 circuit-km against 4,560 published), and at medium voltage they
     made a mesh in parallel with it (9,950 circuit-km at 33 kV). They are
     left out, as PyPSA-Eur and PyPSA-Earth leave them, and the report gives
@@ -2434,9 +2458,9 @@ class TestVoltagePropagation:
 
 
 class TestVoltagesFromTheData:
-    """Voltages come from the data, never from fixed numbers (Cuba case: an
-    untagged ``substation=transmission`` on Isla de la Juventud became 220 kV,
-    and two stations tagged 132 kV, a level no Cuban line carries, put 132 kV
+    """Voltages come from the data, never from fixed numbers (in one case an
+    untagged ``substation=transmission`` on a 34.5 kV island became 220 kV,
+    and two stations tagged 132 kV, a level no line there carries, put 132 kV
     buses and lines into a 220/110 kV grid)."""
 
     def _fetcher(self, **kw):
@@ -2490,8 +2514,8 @@ class TestVoltagesFromTheData:
         assert cv.voltage_kv == 0.0
 
     def test_untagged_distribution_substation_is_left_to_its_lines(self):
-        # "distribution" is no voltage: Jamaica's JPS 69 and 138 kV
-        # substations carry it (finding 8 of the Caribbean case). The build
+        # "distribution" is no voltage: 69 and 138 kV
+        # substations can carry it. The build
         # gives such a substation its lines' voltage; only a pole-mounted
         # "minor_distribution" one is dropped under an HV floor.
         f = self._fetcher(min_voltage_kv=66.0)
@@ -2561,8 +2585,8 @@ class TestVoltagesFromTheData:
     def test_name_levels(self, name, levels):
         assert gmb._name_levels(name) == levels
 
-    def test_levels_no_line_carries_resolved_like_cuba(self):
-        # Cuba's lines are 220/110 kV and its data tags 13.8 and 13.2 kV
+    def test_levels_no_line_carries_resolved_from_the_data(self):
+        # The lines are 220/110 kV and the data tags 13.8 and 13.2 kV
         # somewhere. The four stations tagged 132/138 kV, as OSM has them:
         lines = [self._line("L1", (21.0, -82.0), (21.5, -82.0), 110.0),
                  self._line("L2", (21.5, -82.0), (22.0, -82.0), 220.0)]
@@ -2624,7 +2648,7 @@ class TestVoltagesFromTheData:
 
     def test_neighbour_stations_lines_are_not_borrowed(self):
         # A 110 kV station 300 m from a 220 kV one keeps its tag: the 220 kV
-        # lines end at the 220 kV station (Cuba: "TE Refinería 110 kV").
+        # lines end at the 220 kV station.
         s220 = (20.005, -75.871)
         lines = [self._line("A", s220, (20.2, -75.871), 220.0),
                  self._line("B", (19.8, -75.871), s220, 220.0)]
@@ -2685,8 +2709,8 @@ class TestVoltagesFromTheData:
 
 class TestUntaggedBusOfSeveralVoltages:
     """An untagged bus whose lines run at several voltages gets a bus per
-    voltage, and the substation's transformer joins them. Rebuilding Cuba
-    left Boca de Jaruco (an untagged substation with 220 and 110 kV lines)
+    voltage, and the substation's transformer joins them. One
+    build left an untagged substation with 220 and 110 kV lines
     with 110 kV lines on a 220 kV bus and no transformer."""
 
     @staticmethod

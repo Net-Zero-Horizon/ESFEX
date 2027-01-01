@@ -117,19 +117,18 @@ Pkg.activate("src/esfex/julia/")  -- activates the Julia project
 push!(LOAD_PATH, "<depot>/environments/esfex_solvers")
     |                    -- optional solvers from `esfex add-solver`
     v
-include("src/esfex/julia/src/ESFEX.jl")  -- loads the ESFEX module
-    |                    (Pkg.instantiate() and retry if packages are missing)
+using ESFEX  -- loads the project's package, compiled; makes all exported functions available
+    |                    (compiled first when it is not, or when its sources changed;
+    |                     Pkg.instantiate() and retry if packages are missing)
     v
-using .ESFEX  -- makes all exported functions available
-    |
-    v
+
 import Clarabel, Ipopt, SCS, GLPK, Cbc, SCIP, Gurobi, CPLEX, Xpress
     |                    -- each one that is installed; missing ones are skipped
     v
 Adapters call ESFEX functions through juliacall
 ```
 
-If a sysimage built by `esfex precompile` exists in `src/esfex/julia/`, it is passed to juliacall before Julia starts.
+ESFEX's Julia code is a package, and Julia keeps its compiled code: a run loads it instead of compiling the sources. It is compiled the first time it is loaded and again after an update of ESFEX; `esfex precompile` does it ahead of a run ([Compiled package](../api/bridge-julia-setup.md#compiled-package)).
 
 Key characteristics:
 
@@ -151,6 +150,8 @@ Key characteristics:
 | `TechnologyConfig` | `TechnologyConfig` (Julia struct) | `convert_technology_config()` |
 | `BatteryTechnologyConfig` | `BatteryTechnologyConfig` (Julia struct) | `convert_battery_technology_config()` |
 | `dict` (network) | `NetworkConfig` (Julia struct) | `convert_network_config()` |
+
+A dispatch window takes a unit in two parts: `generator_static()` and `battery_static()` convert what no window changes, which the run keeps (`StaticConversions`), and `generator_with_profiles()` and `battery_with_availability()` add the window's profiles. `convert_generator_config()` and `convert_battery_config()` do both at once.
 
 Costs cross into Julia unchanged, as in PyPSA: the models work in $/MWh, $/MW and $, and their results come back in $.
 
@@ -176,9 +177,13 @@ The Julia code (`julia/src/`) implements the optimization models using JuMP [**[
 | `transmission_ac.jl` | AC power flow verification (Newton-Raphson post-DC) |
 | `transmission_acopf.jl` | AC-OPF formulations: SOC, QC, SDP, polar NLP, rectangular NLP |
 | `contingency_limits.jl` | SCOPF line-outage limits, added where the solution passes them |
+| `line_limits.jl` | Line limits of the master, written first for the branches a plan of two days loads most, then for those whose flow passes them |
+| `battery_reserve.jl` | Stored energy behind the batteries' reserve, written where a solution lacks it |
 | `primary_energy.jl` | Fuel supply chain optimization |
 | `electrolyzer.jl` | Stand-alone power-to-hydrogen model, not used by a run (the dispatch's electrolyzers are in `power_system.jl`) |
 | `user_constraints.jl` | Registry for user-defined (custom) constraints and plugin constraint hooks |
+| `limit_bounds.jl` | Limits on one variable, written in the dispatch as its bound where they hold no variable (`limit_above!`, `limit_below!`) |
+| `solved_values.jl` | A model's solution read from its solver in one call (`SolvedValues`, `row_duals`), and values kept by variable index (`ByVariable`) |
 | `dcopf_benchmark.jl`, `acopf_benchmark.jl` | Stand-alone DC/AC-OPF solves used for benchmarking |
 
 HiGHS [**[21]**](../reference/bibliography.md#ref21) is the default solver. GLPK, Clarabel, SCS and Ipopt are bundled as well; Gurobi, CPLEX, Xpress, CBC and SCIP can be added with `esfex add-solver`. See the [Solver Guide](../user-guide/solver-guide.md) for which solver suits which formulation.
@@ -284,7 +289,7 @@ src/esfex/
 +-- bridge/
 |   +-- adapters.py       # Julia model wrappers (6 adapters)
 |   +-- converters.py     # Data type conversion (Python <-> Julia)
-|   +-- julia_setup.py    # Julia runtime, sysimage, add/remove solver
+|   +-- julia_setup.py    # Julia runtime, compiled package, add/remove solver
 |   +-- topology_audit.py # GUI topology vs. solver view cross-check
 +-- io/
 |   +-- demand.py         # Demand and availability loading
@@ -303,7 +308,6 @@ src/esfex/
 +-- julia/
 |   +-- Project.toml      # Julia project dependencies
 |   +-- Manifest.toml     # Julia dependency lockfile
-|   +-- build_sysimage.jl # Used by `esfex precompile`
 |   +-- src/
 |       +-- ESFEX.jl              # Module definition, solver loading
 |       +-- types.jl              # Data structures
@@ -318,9 +322,13 @@ src/esfex/
 |       +-- transmission_ac.jl    # AC power flow verification
 |       +-- transmission_acopf.jl # AC-OPF formulations
 |       +-- contingency_limits.jl # SCOPF line-outage limits, added on demand
+|       +-- line_limits.jl        # Line limits of the master, written on demand
+|       +-- battery_reserve.jl    # Energy behind the batteries' reserve, on demand
 |       +-- primary_energy.jl     # Fuel supply chain
 |       +-- electrolyzer.jl       # Stand-alone power-to-hydrogen model
 |       +-- user_constraints.jl   # Custom constraint registry
+|       +-- limit_bounds.jl       # Limits on one variable as bounds
+|       +-- solved_values.jl      # A solution read from the solver once
 +-- visualization/        # Studio (PySide6 + Leaflet.js)
     +-- app.py            # Application entry point
     +-- main_window.py    # Main window layout and orchestration

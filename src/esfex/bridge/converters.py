@@ -8,10 +8,12 @@ Money crosses the bridge in $ both ways, as in PyPSA: the Julia models
 work in $/MWh, $/MW and $, so no value is rescaled on its way in or out.
 """
 
-from typing import Any, List, Optional, Union
+import copy
+from typing import Any, Callable, List, Optional, Union
 
 import numpy as np
 
+from esfex.bridge.julia_setup import jl_once
 from esfex.utils.profiles import columnwise, uniform_column, uniform_profile
 from esfex.utils.temporal import HOURS_STD_YEAR
 
@@ -102,6 +104,39 @@ from esfex.config.schema import (
 )
 
 
+def share_in_service(risk_coefficient, power, num_nodes: int) -> list[float]:
+    """Share of a unit's capacity expected in service at each node despite the
+    natural hazards: its ``risk_coefficient`` (one value holds at every node,
+    a node without one gets 1.0). Where the unit has no *power* it is 1.0: the
+    Studio writes a coefficient of 0 at those nodes."""
+    risk = [float(r) for r in (risk_coefficient or [1.0])]
+    power = _per_node(list(power), num_nodes)
+    risk = risk * num_nodes if len(risk) == 1 else risk + [1.0] * (num_nodes - len(risk))
+    return [r if p > 0 else 1.0 for r, p in zip(risk, power)]
+
+
+def _share_per_bus(share: list[float], bus_to_node: Optional[list],
+                   bus_per_node: Optional[dict] = None) -> list[float]:
+    """:func:`share_in_service` on the buses: every bus has its node's share,
+    and the bus that holds a node's capacity (``bus_per_node``) that node's,
+    whatever the node it is at."""
+    if bus_to_node is None:
+        return share
+    out = [share[n] if n < len(share) else 1.0 for n in bus_to_node]
+    for node, bus in (bus_per_node or {}).items():
+        if bus is not None and 0 <= bus < len(out) and node < len(share) and share[node] < 1.0:
+            out[bus] = share[node]
+    return out
+
+
+def _derated(profile: Any, share: Any) -> Any:
+    """The Julia availability *profile* with every step × the unit's share in
+    service per bus (a Julia vector)."""
+    from esfex.bridge.julia_setup import get_julia
+
+    return jl_once(get_julia(), "ESFEX.in_service")(profile, share)
+
+
 def py_to_julia_vector(arr: Union[np.ndarray, list]) -> Any:
     """
     Convert a Python list or 1D numpy array to a Julia Vector.
@@ -122,7 +157,7 @@ def py_to_julia_vector(arr: Union[np.ndarray, list]) -> Any:
         arr = np.array(arr, dtype=np.float64)
 
     # Use juliacall's pyconvert for numpy arrays
-    return jl.seval("Vector{Float64}")(arr)
+    return jl_once(jl, "Vector{Float64}")(arr)
 
 
 def py_to_julia_int_vector(arr: Union[np.ndarray, list]) -> Any:
@@ -145,7 +180,7 @@ def py_to_julia_int_vector(arr: Union[np.ndarray, list]) -> Any:
         arr = np.array(arr, dtype=np.int64)
 
     # Use juliacall's pyconvert for numpy arrays
-    return jl.seval("Vector{Int}")(arr)
+    return jl_once(jl, "Vector{Int}")(arr)
 
 
 def py_to_julia_matrix(arr: np.ndarray) -> Any:
@@ -177,8 +212,8 @@ def py_to_julia_matrix(arr: np.ndarray) -> Any:
 
     # Julia is column-major: flatten in Fortran order, bulk-transfer, reshape
     flat = np.asfortranarray(arr).ravel(order='F')
-    jl_vec = jl.seval("Vector{Float64}")(flat)
-    return jl.seval("reshape")(jl_vec, rows, cols)
+    jl_vec = jl_once(jl, "Vector{Float64}")(flat)
+    return jl_once(jl, "reshape")(jl_vec, rows, cols)
 
 
 def py_to_julia_array3(arr: np.ndarray) -> Any:
@@ -188,7 +223,7 @@ def py_to_julia_array3(arr: np.ndarray) -> Any:
 
     jl = get_julia()
     arr = np.asarray(arr, dtype=np.float64)
-    return jl.seval("reshape")(jl.seval("Vector{Float64}")(arr.ravel(order="F")), *arr.shape)
+    return jl_once(jl, "reshape")(jl_once(jl, "Vector{Float64}")(arr.ravel(order="F")), *arr.shape)
 
 
 def py_to_julia_profile(arr: np.ndarray) -> Any:
@@ -200,12 +235,26 @@ def py_to_julia_profile(arr: np.ndarray) -> Any:
     single column and stays one in Julia, where it reads as
     ``[steps × buses]``.
     """
-    from esfex.bridge.julia_setup import get_esfex_module
+    from esfex.bridge.julia_setup import get_esfex_module, get_julia
 
     if not isinstance(arr, np.ndarray):
         arr = np.array(arr, dtype=np.float64)
     ESFEX = get_esfex_module()
     col = uniform_column(arr)
+    if col is None and arr.shape[0] >= 1000:
+        # The columns that repeat (the buses of a node, the nodes of one
+        # weather cell or without a unit) cross once
+        place, column, kept = {}, [], []
+        for b in range(arr.shape[1]):
+            c = place.setdefault(arr[:, b].tobytes(), len(kept))
+            if c == len(kept):
+                kept.append(b)
+            column.append(c + 1)
+        if 1 < len(kept) < arr.shape[1]:
+            return jl_once(get_julia(), "(d, n, c) -> UnitProfile(d, Int(n), Float64[], c)")(
+                py_to_julia_matrix(arr[:, kept]), arr.shape[1], py_to_julia_int_vector(column))
+        if len(kept) == 1:
+            col = arr[:, :1]
     if col is None or arr.shape[1] == 1:
         return ESFEX.UnitProfile(py_to_julia_matrix(arr))
     return ESFEX.UnitProfile(py_to_julia_matrix(col), int(arr.shape[1]))
@@ -245,10 +294,10 @@ def blocks_to_julia_cost_segments(blocks: list[CostCurveBlock]) -> Any:
     jl = get_julia()
     ESFEX = get_esfex_module()
 
-    jl_vec = jl.seval("CostSegment[]")
+    jl_vec = jl_once(jl, "Vector{CostSegment}")()
     for b in blocks:
         seg = ESFEX.CostSegment(float(b.fraction), float(b.price))
-        jl.seval("push!")(jl_vec, seg)
+        jl_once(jl, "push!")(jl_vec, seg)
     return jl_vec
 
 
@@ -299,7 +348,7 @@ def build_gen_cost_curves_dict(
 
     jl = get_julia()
 
-    outer = jl.seval("Dict{Int, Dict{Int, Vector{CostSegment}}}()")
+    outer = jl_once(jl, "Dict{Int, Dict{Int, Vector{CostSegment}}}")()
 
     for g_idx_0, (key, gen) in enumerate(generators):
         g = g_idx_0 + 1  # Julia 1-based
@@ -308,7 +357,7 @@ def build_gen_cost_curves_dict(
         if not curves:
             continue
 
-        inner = jl.seval("Dict{Int, Vector{CostSegment}}()")
+        inner = jl_once(jl, "Dict{Int, Vector{CostSegment}}")()
         has_entries = False
 
         per_bus = per_bus_keys is not None and key in per_bus_keys
@@ -385,7 +434,7 @@ def build_bat_cost_curves_dict(
 
     jl = get_julia()
 
-    outer = jl.seval("Dict{Int, Dict{Int, Vector{CostSegment}}}()")
+    outer = jl_once(jl, "Dict{Int, Dict{Int, Vector{CostSegment}}}")()
 
     for bi_0, (key, bat) in enumerate(batteries):
         bi = bi_0 + 1  # Julia 1-based
@@ -396,7 +445,7 @@ def build_bat_cost_curves_dict(
 
         fallback_costs = bat.throughput_degradation_cost or [0.0] * len(curves)
 
-        inner = jl.seval("Dict{Int, Vector{CostSegment}}()")
+        inner = jl_once(jl, "Dict{Int, Vector{CostSegment}}")()
         has_entries = False
 
         for node_idx, curve in enumerate(curves):
@@ -439,6 +488,53 @@ def julia_to_py_array(jl_arr: Any) -> np.ndarray:
     """
     # juliacall handles this automatically
     return np.array(jl_arr)
+
+
+# Vectors of one length as the rows of one matrix (nothing when they are not),
+# and a dictionary of such vectors by pair of indices as (first indices,
+# second indices, matrix)
+_ROWS_AS_MATRIX = ("rows -> all(r -> length(r) == length(first(rows)), rows) ? "
+                   "permutedims(reduce(hcat, rows)) : nothing")
+_PAIRS_AND_ROWS = ("flows -> (pairs = collect(keys(flows)); rows = [flows[p] for p in pairs]; "
+                   "all(r -> length(r) == length(first(rows)), rows) ? "
+                   "(first.(pairs), last.(pairs), permutedims(reduce(hcat, rows))) : nothing)")
+
+
+def _is_julia_value(value: Any) -> bool:
+    return type(value).__module__.partition(".")[0] == "juliacall"
+
+
+def julia_vectors_to_py(jl_vectors: Any) -> List[np.ndarray]:
+    """Each of a Julia vector's vectors as a numpy array.
+
+    Vectors of one length cross in one matrix, whose rows the arrays are:
+    a call for each of them took longer than everything they hold (the
+    flows of the lines of a window). Anything else is converted one by one.
+    """
+    if _is_julia_value(jl_vectors) and len(jl_vectors) > 0:
+        from esfex.bridge.julia_setup import get_julia
+
+        rows = jl_once(get_julia(), _ROWS_AS_MATRIX)(jl_vectors)
+        if rows is not None:
+            return list(np.ascontiguousarray(np.array(rows)))
+    return [julia_to_py_array(v) for v in jl_vectors]
+
+
+def julia_pair_vectors_to_py(jl_dict: Any) -> dict:
+    """A Julia ``Dict{Tuple{Int,Int}, Vector}`` as a dictionary of numpy
+    arrays by 0-based pair, in the order of the Julia dictionary; the
+    vectors cross in one matrix (see :func:`julia_vectors_to_py`)."""
+    if _is_julia_value(jl_dict) and len(jl_dict) > 0:
+        from esfex.bridge.julia_setup import get_julia
+
+        crossed = jl_once(get_julia(), _PAIRS_AND_ROWS)(jl_dict)
+        if crossed is not None:
+            first, second, rows = crossed
+            rows = np.ascontiguousarray(np.array(rows))
+            return {(int(i) - 1, int(j) - 1): rows[k]
+                    for k, (i, j) in enumerate(zip(np.array(first), np.array(second)))}
+    return {(convert_index_julia_to_py(key[0]), convert_index_julia_to_py(key[1])):
+            julia_to_py_array(value) for key, value in jl_dict.items()}
 
 
 def julia_to_py_dict(jl_dict: Any) -> dict:
@@ -494,7 +590,7 @@ def node_bus_mapping_required(buses, num_nodes: int) -> bool:
     buses were dropped). Under the old test the mapping was skipped and
     node-indexed arrays were consumed *positionally* as bus-indexed ones, so
     each node past the first bus-less node had its capacity silently relocated
-    onto another node's bus — Japan: 70 % of 330 GW landed on the wrong bus, so
+    onto another node's bus — in one case 70 % of 330 GW landed on the wrong bus, so
     34 % of load shed at VOLL while that capacity sat idle (and renewables were
     curtailed at the same hour). The same skip left bus-level results
     un-aggregated, exported as if node-level.
@@ -943,7 +1039,7 @@ def convert_network_config(
     num_buses = len(buses)
 
     # Build Julia BusData vector and bus_to_node mapping
-    jl_buses = jl.seval("BusData[]")
+    jl_buses = jl_once(jl, "Vector{BusData}")()
     bus_to_node = []
     for i, bus in enumerate(buses):
         jl_bus = ESFEX.BusData(
@@ -956,7 +1052,7 @@ def convert_network_config(
             bus.role,
             bus.demand_fraction,
         )
-        jl.seval("push!")(jl_buses, jl_bus)
+        jl_once(jl, "push!")(jl_buses, jl_bus)
         bus_to_node.append(bus.parent_node + 1)  # 1-indexed
 
     # Convert flat connections list to node-level matrix
@@ -1047,7 +1143,7 @@ def convert_network_config(
     # Resolve bus indices from endpoint references when from_bus/to_bus are None.
     # In single-node multi-bus configs, from_node/to_node are both 0 (the only node),
     # creating self-loops unless we resolve to actual bus indices.
-    jl_lines = jl.seval("TransmissionLineData[]")
+    jl_lines = jl_once(jl, "Vector{TransmissionLineData}")()
 
     # Build bus_id → 0-based index mapping for endpoint resolution
     bus_id_to_idx = {bus.bus_id: i for i, bus in enumerate(buses)} if buses else {}
@@ -1088,44 +1184,52 @@ def convert_network_config(
             jl_line = convert_transmission_line_data(line, dc_config, distances, s_base_mva)
             if jl_line is None:
                 continue  # unresolved endpoints
-            jl.seval("push!")(jl_lines, jl_line)
+            jl_once(jl, "push!")(jl_lines, jl_line)
             n_lines += 1
             position[line.line_id] = n_lines
 
     # Convert transformer data. Its two buses (_transformer_ends): a
     # self-loop transformer (from_bus == to_bus, typically from the
     # node-to-bus fallback) takes its distribution bus from its wire line.
-    jl_transformers = jl.seval("TransformerData[]")
+    jl_transformers = jl_once(jl, "Vector{TransformerData}")()
     if transformers:
         for i, trafo in enumerate(transformers):
             ends = _transformer_ends(trafo, i, trafo_to_bus)
             bus_kv = (tuple(buses[e].voltage_kv for e in ends)
                       if buses and max(ends) < len(buses) else None)
             jl_trafo = convert_transformer_data(trafo, ends, bus_kv)
-            jl.seval("push!")(jl_transformers, jl_trafo)
+            jl_once(jl, "push!")(jl_transformers, jl_trafo)
 
     # Convert AC/DC converter data
-    jl_acdc = jl.seval("ACDCConverterData[]")
+    jl_acdc = jl_once(jl, "Vector{ACDCConverterData}")()
     if acdc_converters:
         for conv in acdc_converters:
             jl_conv = convert_acdc_converter_data(conv)
-            jl.seval("push!")(jl_acdc, jl_conv)
+            jl_once(jl, "push!")(jl_acdc, jl_conv)
 
     # Convert frequency converter data
-    jl_freq = jl.seval("FrequencyConverterData[]")
+    jl_freq = jl_once(jl, "Vector{FrequencyConverterData}")()
     if freq_converters:
         for conv in freq_converters:
             jl_conv = convert_freq_converter_data(conv)
-            jl.seval("push!")(jl_freq, jl_conv)
+            jl_once(jl, "push!")(jl_freq, jl_conv)
 
     # Corridors with an investment cost, limit and construction time of their
-    # own (inter-system links), by node pair: the network that invests in
-    # them, the master's, has one bus per node
-    jl_corridors = jl.seval("Dict{Tuple{Int,Int},Tuple{Float64,Float64}}()")
-    jl_corridor_lead = jl.seval("Dict{Tuple{Int,Int},Int}()")
+    # own (inter-system links), given by node pair
+    jl_corridors = jl_once(jl, "Dict{Tuple{Int,Int},Tuple{Float64,Float64}}")()
+    jl_corridor_lead = jl_once(jl, "Dict{Tuple{Int,Int},Int}")()
     corridors = getattr(config, "_corridor_invest", None) or {}
-    if corridors and num_buses == num_nodes:
-        put = jl.seval("""(d, l, i, j, c, m, t) -> begin
+    if corridors and transmission_lines_geo:
+        # On the pairs of buses that lines join between the two nodes
+        joined = {(min(ln.from_bus, ln.to_bus), max(ln.from_bus, ln.to_bus))
+                  for ln in transmission_lines_geo
+                  if ln.from_bus is not None and ln.to_bus is not None}
+        nodes_of = {(a, b): tuple(sorted((bus_to_node[a] - 1, bus_to_node[b] - 1)))
+                    for a, b in joined}
+        corridors = {pair: corridors[nodes] for pair, nodes in nodes_of.items()
+                     if nodes in corridors}
+    if corridors:
+        put = jl_once(jl, """(d, l, i, j, c, m, t) -> begin
             d[(Int(i), Int(j))] = (Float64(c), Float64(m))
             l[(Int(i), Int(j))] = Int(t)
             nothing
@@ -1135,14 +1239,14 @@ def convert_network_config(
 
     # Interfaces, their branches by position (an unresolved line is not there)
     trafo_position = {t.name: i + 1 for i, t in enumerate(transformers or [])}
-    jl_interfaces = jl.seval("TransmissionInterface[]")
+    jl_interfaces = jl_once(jl, "Vector{TransmissionInterface}")()
     for interface in interfaces or []:
         members = (
-            jl.convert(jl.seval("Vector{Tuple{Int, Int}}"),
+            jl.convert(jl_once(jl, "Vector{Tuple{Int, Int}}"),
                        [(where[key], int(sign)) for key, sign in named.items() if key in where])
             for named, where in ((interface.lines, position),
                                  (interface.transformers, trafo_position)))
-        jl.seval("push!")(jl_interfaces, ESFEX.TransmissionInterface(
+        jl_once(jl, "push!")(jl_interfaces, ESFEX.TransmissionInterface(
             interface.name, *members, float(interface.limit_mw), interface.reverse_mw))
 
     # Use full constructor with bus data
@@ -1357,6 +1461,50 @@ def build_outage_mask_by_id(
     return out or None
 
 
+def _equal(a: Any, b: Any) -> bool:
+    """``a == b`` as one answer; what cannot give one (arrays) is not equal."""
+    try:
+        return bool(a == b)
+    except (TypeError, ValueError):
+        return False
+
+
+class StaticConversions:
+    """What the input of a dispatch window holds that does not depend on the
+    window (a unit's vectors, the network), converted once and used again
+    while what it was made from stays the same.
+
+    The windows of a year run on one fleet and one network; without a store
+    they share, each of them converts both again.
+
+    :meth:`get` keeps one result per *key*, with a copy of its *sources*:
+    everything the result was computed from. The next call gets that result
+    only when its sources equal the copy; any other value (another year's
+    capacities, an edited unit) converts again and replaces it. The
+    comparison is by value: nothing relies on an object being the same one,
+    or on its not having been changed in place.
+
+    A result is shared by the windows that get it: the Julia model reads its
+    input and never writes to it.
+    """
+
+    def __init__(self) -> None:
+        self._kept: dict = {}
+
+    def get(self, key: Any, sources: Any, build: Callable[[], Any]) -> Any:
+        """The result kept for *key* if it was made from *sources*, else
+        ``build()``, which is then kept with a copy of *sources*.
+
+        *build* may read nothing that is not in *sources* or in *key*.
+        """
+        kept = self._kept.get(key)
+        if kept is not None and _equal(kept[0], sources):
+            return kept[1]
+        value = build()
+        self._kept[key] = (copy.deepcopy(sources), value)
+        return value
+
+
 def convert_generator_config(
     gen: GeneratorConfig,
     availability: Optional[np.ndarray] = None,
@@ -1365,7 +1513,9 @@ def convert_generator_config(
     bus_per_node: Optional[dict] = None,
     replicate_capacity_across_node: bool = False,
 ) -> Any:
-    """Convert Python GeneratorConfig to Julia GeneratorConfig struct.
+    """Convert Python GeneratorConfig to Julia GeneratorConfig struct:
+    :func:`generator_static` with the profiles of
+    :func:`generator_with_profiles`.
 
     Per-node arrays are expanded to per-bus arrays when ``bus_to_node`` is
     provided.  Capacity placement rules:
@@ -1383,16 +1533,111 @@ def convert_generator_config(
     When neither is supplied, per-node capacity falls back to the node's
     first (canonical) bus.
     """
+    return generator_with_profiles(
+        generator_static(gen, bus_to_node, bus_per_node, replicate_capacity_across_node),
+        availability, inflow, len(gen.rated_power), bus_to_node)
+
+
+def availability_profile(
+    availability: Optional[np.ndarray],
+    num_nodes: int,
+    bus_to_node: Optional[list] = None,
+) -> Any:
+    """A generator's availability ``[steps × nodes]`` as a Julia
+    ``UnitProfile`` on the buses (all buses of a node see the node's
+    profile). Without one the unit is available at full capacity: a year of
+    ones."""
+    if availability is None:
+        availability = uniform_profile(np.ones(HOURS_STD_YEAR), num_nodes)
+    if bus_to_node is not None:
+        availability = expand_node_to_bus_matrix(availability, bus_to_node, default_value=1.0)
+    return py_to_julia_profile(availability_for_julia(availability))
+
+
+def inflow_profile(
+    inflow: Optional[np.ndarray],
+    steps: int,
+    num_nodes: int,
+    bus_to_node: Optional[list] = None,
+) -> Any:
+    """A generator's reservoir inflow ``[steps × nodes]`` as a Julia
+    ``UnitProfile`` on the buses. Without one it has no inflow: *steps* rows
+    of zeros."""
+    if inflow is None:
+        inflow = uniform_profile(np.zeros(steps), num_nodes)
+    if bus_to_node is not None:
+        inflow = expand_node_to_bus_matrix(inflow, bus_to_node, default_value=0.0)
+    return py_to_julia_profile(inflow)
+
+
+def generator_with_profiles(
+    jl_gen: Any,
+    availability: Optional[np.ndarray],
+    inflow: Optional[np.ndarray],
+    num_nodes: int,
+    bus_to_node: Optional[list] = None,
+    static: Optional[StaticConversions] = None,
+) -> Any:
+    """The Julia generator *jl_gen* of :func:`generator_static` with the
+    profiles ``[steps × nodes]`` of a window: itself when it has neither,
+    else a struct with the same vectors (not copies) and those profiles.
+
+    A unit with one of the two has the other as :func:`availability_profile`
+    and :func:`inflow_profile` give it without one (the inflow over the steps
+    of the availability); with *static*, that one is converted once for all
+    the units and windows that need it.
+    """
+    if availability is None and inflow is None:
+        return jl_gen
+    from esfex.bridge.julia_setup import get_julia
+
+    static = static or StaticConversions()
+    steps = availability.shape[0] if availability is not None else HOURS_STD_YEAR
+    on_nodes = bus_to_node is None
+    jl_availability = (
+        availability_profile(availability, num_nodes, bus_to_node) if availability is not None
+        else static.get(("full availability", num_nodes, on_nodes), bus_to_node,
+                        lambda: availability_profile(None, num_nodes, bus_to_node)))
+    jl_inflow = (
+        inflow_profile(inflow, steps, num_nodes, bus_to_node) if inflow is not None
+        else static.get(("no inflow", steps, num_nodes, on_nodes), bus_to_node,
+                        lambda: inflow_profile(None, steps, num_nodes, bus_to_node)))
+    return jl_once(get_julia(), _WITH_GENERATOR_PROFILES)(jl_gen, jl_availability, jl_inflow)
+
+
+_WITH_GENERATOR_PROFILES = (
+    "(g, a, i) -> ESFEX.with_fields(g; reservoir_inflow = i,"
+    " availability = ESFEX.in_service(a, g.risk_coefficient))")
+_WITH_BATTERY_AVAILABILITY = (
+    "(b, a) -> ESFEX.with_fields(b; availability = ESFEX.in_service(a, b.risk_coefficient))")
+
+
+def generator_static(
+    gen: GeneratorConfig,
+    bus_to_node: Optional[list] = None,
+    bus_per_node: Optional[dict] = None,
+    replicate_capacity_across_node: bool = False,
+) -> Any:
+    """The Julia ``GeneratorConfig`` of *gen* without profiles of its own:
+    available at full capacity and with no inflow, over a year. It is what
+    the unit has that does not depend on the window;
+    :func:`generator_with_profiles` gives it a window's profiles. The
+    arguments are those of :func:`convert_generator_config`.
+
+    Its availability, these ones or a window's profile, counts × the share of
+    the unit in service despite the hazards (:func:`share_in_service`), and so
+    does its minimum output: the units out of service give neither.
+    """
     from esfex.bridge.julia_setup import get_esfex_module
 
     ESFEX = get_esfex_module()
 
     num_nodes = len(gen.rated_power)
-    hours = availability.shape[0] if availability is not None else HOURS_STD_YEAR
-
-    # Use availability if provided, otherwise default to 1.0
-    if availability is None:
-        availability = uniform_profile(np.ones(HOURS_STD_YEAR), num_nodes)
+    share = share_in_service(gen.risk_coefficient, gen.rated_power, num_nodes)
+    jl_share = py_to_julia_vector(_share_per_bus(share, bus_to_node, bus_per_node))
+    jl_availability = _derated(availability_profile(None, num_nodes, bus_to_node), jl_share)
+    jl_inflow = inflow_profile(None, HOURS_STD_YEAR, num_nodes, bus_to_node)
+    min_power_node = [float(m) * s for m, s in zip(gen.min_power, share)]
 
     # Convert min_up and min_down to float arrays (Julia expects Float64)
     min_up_float = [float(x) for x in gen.min_up]
@@ -1424,10 +1669,6 @@ def convert_generator_config(
     res_inv_cost = gen.reservoir_invest_cost if gen.reservoir_invest_cost else [0.0] * num_nodes
     res_inv_max = gen.reservoir_invest_max if gen.reservoir_invest_max else [0.0] * num_nodes
 
-    # Inflow matrix (hours x nodes)
-    if inflow is None:
-        inflow = uniform_profile(np.zeros(hours), num_nodes)
-
     # --- Expand per-node → per-bus when multi-bus ---
     if bus_to_node is not None:
         prop = lambda arr: expand_node_to_bus_array(arr, bus_to_node, "property")
@@ -1445,7 +1686,7 @@ def convert_generator_config(
 
         # Capacity fields: physical unit at one bus
         rated_power = cap(gen.rated_power)
-        min_power = cap(gen.min_power)
+        min_power = cap(min_power_node)
         start_up_cost = cap(gen.start_up_cost)
         inertia_arr = cap(gen.inertia)
         decomm_cost = cap(decommissioning_cost)
@@ -1475,13 +1716,9 @@ def convert_generator_config(
         r_pump_eff = prop(res_pump_eff)
         r_inv_cost = prop(res_inv_cost)
         r_inv_max = prop(res_inv_max)
-
-        # Matrices: property expansion (all buses see same profile)
-        availability = expand_node_to_bus_matrix(availability, bus_to_node, default_value=1.0)
-        inflow = expand_node_to_bus_matrix(inflow, bus_to_node, default_value=0.0)
     else:
         rated_power = gen.rated_power
-        min_power = gen.min_power
+        min_power = min_power_node
         start_up_cost = gen.start_up_cost
         inertia_arr = gen.inertia
         decomm_cost = decommissioning_cost
@@ -1528,7 +1765,7 @@ def convert_generator_config(
         py_to_julia_vector(maint_cost),
         py_to_julia_vector(inertia_arr),
         py_to_julia_vector(invest_cost),
-        py_to_julia_profile(availability_for_julia(availability)),
+        jl_availability,
         gen.reservable,
         py_to_julia_vector(life_time),
         py_to_julia_vector(initial_age),
@@ -1541,7 +1778,7 @@ def convert_generator_config(
         py_to_julia_vector(r_initial),
         py_to_julia_vector(r_min),
         py_to_julia_vector(r_max),
-        py_to_julia_profile(inflow),
+        jl_inflow,
         py_to_julia_vector(r_turb_eff),
         py_to_julia_vector(r_evap),
         py_to_julia_vector(r_pump_cap),
@@ -1549,10 +1786,7 @@ def convert_generator_config(
         gen.reservoir_spillage_allowed,
         py_to_julia_vector(r_inv_cost),
         py_to_julia_vector(r_inv_max),
-        py_to_julia_vector(
-            prop(getattr(gen, 'risk_coefficient', [1.0]))
-            if bus_to_node else getattr(gen, 'risk_coefficient', [1.0])
-        ),
+        jl_share,
         py_to_julia_vector(
             prop(getattr(gen, 'reservoir_min_release', None) or [0.0])
             if bus_to_node
@@ -1595,7 +1829,9 @@ def convert_battery_config(
     replicate_capacity_across_node: bool = False,
     availability: Optional[np.ndarray] = None,
 ) -> Any:
-    """Convert Python BatteryConfig to Julia BatteryConfig struct.
+    """Convert Python BatteryConfig to Julia BatteryConfig struct:
+    :func:`battery_static` with the availability of
+    :func:`battery_with_availability`.
 
     ``availability`` is the battery's profile ``[steps × nodes]`` (factor on
     charge and discharge power), None when it has none.
@@ -1609,6 +1845,37 @@ def convert_battery_config(
       buses of each active node; a node-level cap in the Julia model
       enforces the master's per-node investment decision.
     """
+    return battery_with_availability(
+        battery_static(bat, bus_to_node, bus_per_node, replicate_capacity_across_node),
+        availability, len(bat.capacity), bus_to_node)
+
+
+def battery_with_availability(
+    jl_bat: Any,
+    availability: Optional[np.ndarray],
+    num_nodes: int,
+    bus_to_node: Optional[list] = None,
+) -> Any:
+    """The Julia battery *jl_bat* of :func:`battery_static` with the
+    availability ``[steps × nodes]`` of a window: itself when it has none,
+    else a struct with the same vectors (not copies) and that profile."""
+    if availability is None:
+        return jl_bat
+    from esfex.bridge.julia_setup import get_julia
+
+    return jl_once(get_julia(), _WITH_BATTERY_AVAILABILITY)(
+        jl_bat, py_to_julia_profile(_storage_availability_matrix(availability, num_nodes, bus_to_node)))
+
+
+def battery_static(
+    bat: BatteryConfig,
+    bus_to_node: Optional[list] = None,
+    bus_per_node: Optional[dict] = None,
+    replicate_capacity_across_node: bool = False,
+) -> Any:
+    """The Julia ``BatteryConfig`` of *bat* without an availability profile
+    (fully available): what the battery has that does not depend on the
+    window. The arguments are those of :func:`convert_battery_config`."""
     from esfex.bridge.julia_setup import get_esfex_module
 
     ESFEX = get_esfex_module()
@@ -1653,6 +1920,10 @@ def convert_battery_config(
         throughput_degradation_cost = [0.0] * num_nodes
 
     soc_min = [1 - dod for dod in bat.max_DoD]
+    # Share in service despite the hazards, × its availability
+    jl_share = py_to_julia_vector(_share_per_bus(
+        share_in_service(bat.risk_coefficient, bat.MaxDischargePower, num_nodes),
+        bus_to_node, bus_per_node))
 
     # --- Expand per-node → per-bus when multi-bus ---
     if bus_to_node is not None:
@@ -1739,15 +2010,13 @@ def convert_battery_config(
         current_type,
         py_to_julia_vector(degrad),
         py_to_julia_vector(tp_degrad_cost),
-        py_to_julia_vector(
-            prop(getattr(bat, 'risk_coefficient', [1.0]))
-            if bus_to_node else getattr(bat, 'risk_coefficient', [1.0])
-        ),
+        jl_share,
         py_to_julia_vector(ramp_up),
         py_to_julia_vector(ramp_down),
         py_to_julia_vector(fixed_cost),
         bool(bat.reservable),
-        py_to_julia_profile(_storage_availability_matrix(availability, num_nodes, bus_to_node)),
+        _derated(py_to_julia_profile(
+            _storage_availability_matrix(None, num_nodes, bus_to_node)), jl_share),
         bool(bat.inter_period_linking),
     )
 
@@ -1828,13 +2097,15 @@ def convert_technology_config(
         degradation = tech.degradation_rate
         decomm_cost = decommissioning_cost
 
+    jl_share = py_to_julia_vector(_share_per_bus(
+        share_in_service(tech.risk_coefficient, tech.invest_max_power, num_nodes), bus_to_node))
     return ESFEX.TechnologyConfig(
         tech.name,
         tech.type,
         tech.fuel,
         py_to_julia_vector(invest_cost),
         py_to_julia_vector(invest_max),
-        py_to_julia_profile(availability_for_julia(availability)),
+        _derated(py_to_julia_profile(availability_for_julia(availability)), jl_share),
         py_to_julia_vector(eff_rated),
         py_to_julia_vector(eff_min),
         py_to_julia_vector(ramp_up),
@@ -1853,10 +2124,7 @@ def convert_technology_config(
         float(tech.frequency_hz),
         str(tech.current_type),
         tech.reservable,
-        py_to_julia_vector(
-            prop(getattr(tech, 'risk_coefficient', [1.0]))
-            if bus_to_node else getattr(tech, 'risk_coefficient', [1.0])
-        ),
+        jl_share,
         int(tech.lead_time),
     )
 
@@ -1929,6 +2197,9 @@ def convert_battery_technology_config(
         ramp_down = _per_node(bat_tech.ramp_down, num_nodes)
         fixed_cost = _per_node(bat_tech.fixed_cost, num_nodes)
 
+    jl_share = py_to_julia_vector(_share_per_bus(
+        share_in_service(bat_tech.risk_coefficient, bat_tech.invest_max_power, num_nodes),
+        bus_to_node))
     return ESFEX.BatteryTechnologyConfig(
         bat_tech.name,
         py_to_julia_vector(inv_cost_power),
@@ -1950,15 +2221,13 @@ def convert_battery_technology_config(
         bat_tech.spillage,
         str(bat_tech.current_type),
         py_to_julia_vector(decomm_cost),
-        py_to_julia_vector(
-            prop(getattr(bat_tech, 'risk_coefficient', [1.0]))
-            if bus_to_node else getattr(bat_tech, 'risk_coefficient', [1.0])
-        ),
+        jl_share,
         py_to_julia_vector(ramp_up),
         py_to_julia_vector(ramp_down),
         py_to_julia_vector(fixed_cost),
         bool(bat_tech.reservable),
-        py_to_julia_profile(_storage_availability_matrix(availability, num_nodes, bus_to_node)),
+        _derated(py_to_julia_profile(
+            _storage_availability_matrix(availability, num_nodes, bus_to_node)), jl_share),
         bool(bat_tech.inter_period_linking),
         int(bat_tech.lead_time),
     )
@@ -2057,18 +2326,11 @@ def convert_power_system_result(jl_result: Any) -> dict:
         result["gen_startup"] = julia_to_py_array(jl_result.gen_startup)
 
     # Convert power flow dict (legacy node-pair aggregated flows)
-    power_flow = {}
-    for key, value in jl_result.power_flow.items():
-        py_key = (convert_index_julia_to_py(key[0]), convert_index_julia_to_py(key[1]))
-        power_flow[py_key] = julia_to_py_array(value)
-    result["power_flow"] = power_flow
+    result["power_flow"] = julia_pair_vectors_to_py(jl_result.power_flow)
 
     # Convert per-line power flow (if available from enhanced DC PF)
     if jl_result.power_flow_by_line is not None:
-        pf_by_line = []
-        for line_pf in jl_result.power_flow_by_line:
-            pf_by_line.append(julia_to_py_array(line_pf))
-        result["power_flow_by_line"] = pf_by_line
+        result["power_flow_by_line"] = julia_vectors_to_py(jl_result.power_flow_by_line)
 
     # Line losses [bus x hour] (MW): half of each line's loss at each end
     if jl_result.line_losses is not None:

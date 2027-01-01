@@ -1,7 +1,7 @@
 """A wind farm's observed capacity factor corrects its weather profile.
 
 Reanalysis wind misses the speed-up on the ridges and capes where wind farms
-stand (finding 7 of the Caribbean case: two Jamaican farms got 7.7 % and
+stand (two farms got 7.7 % and
 3.5-11 % against about 30 % produced). The availability generator takes the
 observed annual capacity factor of a wind generator and multiplies the hourly
 wind speed by the one factor that gives it over the generated years. The

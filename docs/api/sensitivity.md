@@ -430,7 +430,7 @@ print(f"Total evaluations needed: {engine.n_evaluations}")
 
 # Run analysis
 result = engine.run_config_analysis(
-    base_config_path="configs/isla_juventud.yaml",
+    base_config_path="configs/island.yaml",
     output_dir="results/sensitivity/",
     progress_callback=lambda cur, tot, msg: print(f"[{cur}/{tot}] {msg}"),
 )

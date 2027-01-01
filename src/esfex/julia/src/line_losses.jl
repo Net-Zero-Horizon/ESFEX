@@ -114,13 +114,14 @@ function loss_breakpoints(r::Float64, f_max::Float64, tolerance_mw::Float64,
 end
 
 """
-    loss_value(step::LossStep) -> Float64
+    loss_value(step::LossStep, val = value) -> Float64
 
 Loss (MW) of a branch at one step in the solution of its model: with
 `"quadratic"`, that of the tangent the balances of the last solve hold.
+`val` gives a variable's value.
 """
-loss_value(s::LossStep) =
-    s.ploss === nothing ? s.coef * s.at * (2 * value(s.pf) - s.at) : value(s.ploss)
+loss_value(s::LossStep, val::F = value) where {F} =
+    s.ploss === nothing ? s.coef * s.at * (2 * val(s.pf) - s.at) : val(s.ploss)
 
 """
     add_loss_envelope!(model, loss_model, pf, coef, f_max, tolerance_mw, id) -> VariableRef
@@ -155,7 +156,7 @@ end
 # `injection - flows out - losses/2 = 0`, so the coefficient of the flow goes
 # from -1 to -1 - r f₀ where it leaves and from 1 to 1 - r f₀ where it
 # arrives. Only values of the matrix change, none appears in it: HiGHS takes
-# 70 s to insert 97,000 of them one by one (a year of Cuba at 24 h steps).
+# 70 s to insert 97,000 of them one by one (a year of one case at 24 h steps).
 function linearise_losses!(losses::LineLosses, flows::Vector{Float64})
     steps = losses.steps
     rows = [c for s in steps for c in s.balances]
@@ -182,7 +183,8 @@ function limit_flows!(losses::LineLosses, flows::Vector{Float64}, steps::Vector{
                   has_upper_bound(s.pf) ? upper_bound(s.pf) : Inf) for s in losses.steps])
     end
     for (s, (lo, up), f, d) in zip(losses.steps, losses.bounds, flows, steps)
-        lo, up = max(lo, f - d), min(up, f + d)
+        # (a flow a solver's tolerance beyond its limit stays at the limit)
+        lo, up = max(lo, min(f - d, up)), min(up, max(f + d, lo))
         isfinite(lo) ? set_lower_bound(s.pf, lo) :
             has_lower_bound(s.pf) && delete_lower_bound(s.pf)
         isfinite(up) ? set_upper_bound(s.pf, up) :
@@ -294,21 +296,22 @@ reached the limit $(LOSS_STEP_HITS) times running in the same direction. It star
 of the line's largest flow (Campaigne et al., "Testing Step-size Limits for
 Solving the Linearized Current Voltage AC Optimal Power Flow", FERC, 2013,
 found half of a variable's largest value best), at least $(100 * LOSS_STEP_FLOOR) % of the line's
-capacity: Cuba's lines run at a tenth of theirs, and half of a capacity they
+capacity: the lines of a real network may run at a tenth of theirs, and half of a capacity they
 never use limits nothing.
 
 A flow at its step limit would have gone further: the solve is the optimum
 within the limits, which may not be that of the model, however well its
 losses hold. Xpress SLP calls it a practical solution and takes it once the
 objective is static; so does this loop. Stopping on the losses alone left a
-48 h window of South Korea 0.17 % above its optimum at the third solve, with
+48 h window of one case 0.17 % above its optimum at the third solve, with
 38 of 4,512 flows at their limits; the sixth solve is at the optimum.
 
 Every `optimize!` starts again from the lossless model, so a model solved
 again after a change (Benders, MGA, retirement by net present value) gives
 what a new one would. A MIP is solved in the same way, each solve to its gap.
 Every solve is one of the SCOPF's with its contingencies
-(`optimize_contingencies!`), and under `optimize_master!` or
+(`optimize_contingencies!`) and one of the master's with its line limits
+(`optimize_on_demand!`), and under `optimize_master!` or
 `optimize_dispatch!` one that stalls is retried (`solve_retrying!`).
 
 A solve without a solution is tried once more without the step limits; the
@@ -325,7 +328,9 @@ function optimize_line_losses!(model; kwargs...)
     function solve!()
         losses.solves += 1
         solve_retrying!(model, retry) do
-            optimize_contingencies!(() -> optimize_like_first!(model; kwargs...), model; kwargs...)
+            optimize_on_demand!(model) do
+                optimize_contingencies!(() -> optimize_like_first!(model; kwargs...), model; kwargs...)
+            end
         end
     end
     infeasible() = termination_status(model) in (MOI.INFEASIBLE, MOI.INFEASIBLE_OR_UNBOUNDED)

@@ -43,6 +43,7 @@ from esfex.visualization.panels.results_charts import (
     _CHART_CLASSES,
     _available_chart_classes,
     _detect_capabilities,
+    _system_prefixes,
 )
 from esfex.visualization.theme import current_theme
 from esfex.visualization.ui_scale import scale_qss_fonts
@@ -346,24 +347,18 @@ class ResultsDialog(QDialog):
                     # Multi-system runs publish their member names as a
                     # root attribute; we no longer require the (legacy)
                     # ``/systems/`` group to exist.
-                    sub_names = f.attrs.get("subsystem_names")
-                    if sub_names is None and "systems" in f:
-                        sub_names = list(f["systems"].keys())
-                    if sub_names is not None and len(sub_names) > 0:
-                        names_list = [
-                            n.decode() if isinstance(n, bytes) else str(n)
-                            for n in sub_names
-                        ]
-                        for sname in names_list:
+                    prefixes = _system_prefixes(f)
+                    if prefixes:
+                        for sname, prefix in prefixes.items():
                             if sname not in self._h5_files:
                                 self._h5_files[sname] = p
-                                self._base_prefix[sname] = f"systems/{sname}"
+                                self._base_prefix[sname] = prefix
                         if "Global" not in self._h5_files:
                             self._h5_files["Global"] = p
                             self._base_prefix["Global"] = ""
                         # The system selector must reflect the CURRENT run only.
                         # Older HDF5 files in the results dir are previous runs
-                        # (often other regions, e.g. Japan / Isla_Juventud) — with
+                        # (often of other systems) — with
                         # files sorted newest-first, stop after the latest run so
                         # its systems don't get polluted by stale ones.
                         break

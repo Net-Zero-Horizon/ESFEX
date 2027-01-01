@@ -1,6 +1,6 @@
 """Planned maintenance of thermal units: a flat profile outside maintenance,
 and recurring calendar windows placed for the whole fleet by margin
-(finding 29 of the Caribbean case study: the old profiles took 33-58 % of a
+(the old profiles took 33-58 % of a
 fleet out in the same weeks)."""
 
 from __future__ import annotations

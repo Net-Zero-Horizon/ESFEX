@@ -420,12 +420,25 @@ def test_electric_storage_is_a_battery_technology(two_nodes):
     assert bat["max_DoD"][b] == pytest.approx(0.9)
 
 
+def test_a_models_reserve_margin_switches_the_adequacy_rule_on(tmp_path):
+    sets, p = _two_nodes(battery=False)
+    for k, y in enumerate((2030, 2031, 2032)):
+        p.setdefault("ReserveMarginTagFuel", {})[(R, "ELA", y)] = 1
+        p.setdefault("ReserveMargin", {})[(R, y)] = 1.1 + 0.05 * k
+    for choice, margin in (("largest", 1.2), ("first", 1.1)):
+        rep, cfg, _ = _imported(tmp_path / choice, model=(sets, p), reserve_margin=choice)
+        s = cfg["systems"][R]
+        assert s["planning_reserve"] is True
+        assert s["reserve_margin"] == pytest.approx(margin)
+
+
 def test_policies_are_written(two_nodes, tmp_path):
     rep, cfg, _ = two_nodes
     s = cfg["systems"][R]
     assert s["penalties"]["CO2_cost"] == pytest.approx(30.0)
     assert s["discount_rate"] == pytest.approx(0.05)
-    assert s["reserve_margin"] == pytest.approx(1.0)
+    # The model has no reserve margin: the project has no adequacy rule
+    assert s["planning_reserve"] is False
     assert s["co2_budget"]["enabled"] is False
     assert _notes(rep, "approximated", "co2_price_path")
     sets, p = _two_nodes()
@@ -437,12 +450,15 @@ def test_policies_are_written(two_nodes, tmp_path):
     assert s["co2_budget"]["enabled"] is True
     assert s["co2_budget"]["annual_budget"] == pytest.approx(0.2e6)
     assert s["target_re_penetration"] == pytest.approx(0.4)
+    # Each year of the model keeps its own target (0 in 2030: none)
+    assert s["target_re_penetration_by_year"] == pytest.approx({2031: 0.2, 2032: 0.4})
     assert _notes(rep, "approximated", "co2_soft")
     _, cfg, _ = _imported(tmp_path / "b", (sets, p), co2_cap="first",
                           target_re_penetration=0.0)
     s = cfg["systems"][R]
     assert s["co2_budget"]["annual_budget"] == pytest.approx(0.3e6)
     assert s["target_re_penetration"] == 0.0
+    assert not s.get("target_re_penetration_by_year")
 
 
 def test_yearly_investment_limits_are_custom_constraints(tmp_path):
@@ -589,3 +605,20 @@ def test_the_window_starts_from_the_models_options(qapp, tmp_path):
     assert opt.line_model == "ac" and opt.max_annual_investment is None
     text = report_text(import_osemosys(src, options=opt, dry_run=True))
     assert "--years 3" in text
+
+
+def test_generators_declare_reserve_by_their_class(tmp_path):
+    """Every imported generator was written reservable, wind and solar
+    included (tests/test_reservable_declaration.py)."""
+    from esfex.config.schema import default_reservable
+
+    sets, p = _two_nodes()
+    for y in (2030, 2031, 2032):
+        p["ResidualCapacity"][(R, "WIND_A", y)] = 0.2
+        p["ResidualCapacity"][(R, "SOLAR_B", y)] = 0.1
+    _, cfg, _ = _imported(tmp_path, (sets, p))
+    gens = cfg["systems"][R]["generators"]
+    declared = {k: g["reservable"] for k, g in gens.items()}
+    assert declared == {k: default_reservable(g["type"], g["fuel"]) for k, g in gens.items()}
+    assert declared["WIND_A"] is False and declared["SOLAR_B"] is False
+    assert any(declared.values())

@@ -1,6 +1,6 @@
 """A master solve stopped at a limit with a feasible plan is accepted.
 
-The master treated every non-OPTIMAL status as a failure, so a 6-hour Cuba
+The master treated every non-OPTIMAL status as a failure, so a 6-hour
 master that stopped at TIME_LIMIT aborted the run even when the solver held a
 feasible plan; the dispatch already accepted it. A limit without a feasible
 point stays a failure, with advice. ``INFEASIBLE_POINT`` contains the text
@@ -46,7 +46,7 @@ class FakeJulia:
 
 
 class FakeESFEX:
-    def extract_master_solution(self, *args):
+    def extract_master_solution(self, *args, **kwargs):
         return None
 
     def log_solution_summary(self, *args):

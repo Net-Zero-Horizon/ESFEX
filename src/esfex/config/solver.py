@@ -115,6 +115,10 @@ SOLVER_OPTIONS: dict[str, list[dict[str, Any]]] = {
                         "barrier", "concurrent"],
             "values": [-1, 0, 1, 2, 3], "default": "auto",
             "attr": "Method",
+            "tip": "auto: Gurobi's own choice for the dispatch (the concurrent "
+                   "optimizer on an LP); the investment master is solved by "
+                   "barrier, without crossover. "
+                   "Any other value applies to every solve, with Crossover.",
         },
         {
             "key": "presolve", "label": "Presolve", "type": "combo",

@@ -7,7 +7,7 @@
 - **pip 21.0+** or **conda** package manager.
 - **Julia 1.11, 1.12 or 1.13**: managed by `juliacall`, within the versions ESFEX is tested with (`esfex/juliapkg.json`). With [juliaup](https://github.com/JuliaLang/juliaup) installed, `juliacall` takes the newest of them and installs it if it is missing; without it, a suitable Julia on your `PATH` is used, or one is downloaded on first use. `PYTHON_JULIAPKG_EXE=/path/to/julia` makes it use one of your own. A `julia` executable on `PATH` is needed only for [`esfex precompile`](../user-guide/cli.md#esfex-precompile).
 - **At least 4 GB of free RAM** for typical simulations. Large multi-node, multi-year studies may require 8--16 GB.
-- **Several GB of free disk space**: the Python dependencies include the GIS stack and Qt WebEngine, and the Julia environment, compiled packages and an optional sysimage add more.
+- **Several GB of free disk space**: the Python dependencies include the GIS stack and Qt WebEngine, and the Julia environment and its compiled packages add more.
 
 ### Checking Python Version
 
@@ -113,8 +113,8 @@ ESFEX uses Julia for its optimization backend through the `juliacall` Python pac
 
 1. **Julia installation**: `juliacall` (through `juliapkg`) uses a compatible Julia from your `PATH`, or downloads one into its own environment.
 2. **ESFEX's Julia project**: ESFEX activates its own Julia project, the `julia/` folder inside the installed `esfex` package, and installs the packages listed in its `Project.toml` the first time they are missing.
-3. **Compilation**: Julia compiles the packages and the ESFEX module on first use, which takes several minutes.
-4. **Subsequent runs**: the compiled packages are cached and startup is faster. A sysimage built with `esfex precompile` makes it faster still.
+3. **Compilation**: Julia compiles the packages and the ESFEX package on first use, which takes several minutes.
+4. **Subsequent runs**: the compiled packages are loaded from Julia's cache. The ESFEX package is compiled again after an update of ESFEX, in the first run or ahead of it with `esfex precompile`.
 
 To trigger the first-run setup without running a simulation:
 
@@ -144,7 +144,7 @@ ESFEX's Julia project (`src/esfex/julia/Project.toml`) depends on:
 - **Ipopt**: nonlinear solver for the exact AC-OPF formulations
 - **Graphs**: network topology analysis
 - **LinearAlgebra**, **SparseArrays**, **Statistics**, **Dates**: matrix operations and utilities
-- **PackageCompiler**: used by `esfex precompile` to build the sysimage
+- **PrecompileTools**: runs the example case whose code is kept in the compiled ESFEX package
 - **PowerModels**, **Tables**: also declared in `Project.toml`
 
 ## Solver Setup
@@ -227,8 +227,6 @@ Expected output for a fresh installation:
 ESFEX version 0.5.0
 Python: 3.12.4 | packaged by conda-forge | (main, Jun 17 2024, 10:23:07) [GCC 12.3.0]
 Julia: Available via juliacall
-Sysimage: Not built
-  Run `esfex precompile` for faster simulation startup
 
 Available solvers (Julia/JuMP):
   HiGHS: Available (v1.23.0)
@@ -247,13 +245,14 @@ python -c "import esfex; print(esfex.__version__)"
 
 To check that a configuration file loads, use `esfex validate -c <file>`. It does not start Julia (see the [CLI reference](../user-guide/cli.md#esfex-validate)).
 
-### Optional: Build a Sysimage
+### Optional: Compile Ahead of the First Run
 
 ```bash
 esfex precompile
 ```
 
-Builds a Julia sysimage that shortens startup on later runs. It takes several minutes and needs a `julia` executable on `PATH` (the Julia downloaded by `juliacall` is not on `PATH`). Rebuild with `esfex precompile --force` after changing Julia source files; `esfex info` reports a stale sysimage.
+Compiles the ESFEX Julia package now, so that the first run does not do it. The package is compiled again after an update of ESFEX. See [`esfex precompile`](../user-guide/cli.md#esfex-precompile).
+
 
 ## Platform-Specific Notes
 

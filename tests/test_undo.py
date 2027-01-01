@@ -342,7 +342,7 @@ class TestDeepCopyIsolation:
 
 
 # ===========================================================================
-# Hourly series are shared, not copied (finding 22 of the Caribbean case)
+# Hourly series are shared, not copied
 # ===========================================================================
 
 

@@ -107,7 +107,7 @@ def _island_with_buses(tmp_path, mode):
 @pytest.mark.parametrize("mode", ["myopic", "perfect_foresight"])
 def test_master_investments_on_a_reduced_network_keep_their_bus(tmp_path, mode):
     orch = _island_with_buses(tmp_path, mode)
-    assert orch.master_system is orch.primary_system   # a bus-level master
+    assert orch.master_system.buses == orch.primary_system.buses
     orch.run(years=2, master_only=True)
     sol = orch.master_solution
     y1, y2 = sorted(sol["investments"])
@@ -140,14 +140,15 @@ def test_myopic_builds_on_a_bus_level_master_stay_on_their_bus(tmp_path):
     assert list(built["tech"][("gas_new", 0)]) == [0.0, 5.0, 40.0]
 
     year_sys, built_gens, built_bats = orch._prepare_system_for_myopic_year(1, built)
-    assert built_gens == [("gas_new__built_y1__bus_a", "gas_new"),
-                          ("gas_new__built_y1__bus_b", "gas_new")]
-    unit = year_sys.generators["gas_new__built_y1__bus_b"]
+    # One unit, and a second for the second bus of the node
+    assert built_gens == [("gas_new__built_y1", "gas_new"),
+                          ("gas_new__built_y1__2", "gas_new")]
+    unit = year_sys.generators["gas_new__built_y1__2"]
     assert unit.rated_power == [40.0] and unit.bus_id_per_node == {0: "bus_b"}
-    assert year_sys.generators["gas_new__built_y1__bus_a"].rated_power == [5.0]
+    assert year_sys.generators["gas_new__built_y1"].rated_power == [5.0]
     # The horizon limit counts both, per node
     assert year_sys.technologies["gas_new"].invest_max_power == [455.0]
-    assert built_bats == [("li__built_y1__bus_b", "li")]
-    bat = year_sys.batteries["li__built_y1__bus_b"]
+    assert built_bats == [("li__built_y1", "li")]
+    bat = year_sys.batteries["li__built_y1"]
     assert bat.MaxDischargePower == [10.0] and bat.capacity == [40.0]
     assert bat.bus_id_per_node == {0: "bus_b"}

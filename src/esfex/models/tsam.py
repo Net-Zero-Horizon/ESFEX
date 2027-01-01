@@ -181,16 +181,27 @@ def compute_tsam_periods(
 
 
 def with_critical_days(result: TSAMResult, critical_starts: Sequence[int],
-                       period_length: int) -> TSAMResult:
+                       period_length: int,
+                       nearest: Sequence[int] | None = None) -> TSAMResult:
     """*result* with the critical days (first steps, 0-based within the
     year, ``period_length`` steps each) appended as periods of their own.
     Each critical day leaves its cluster and maps to its own period in
-    ``day_period``; every weight is the period's count of days, so the
-    weights that scale the periods' costs and energy are the days the
-    seasonal storage runs through (a critical day stands for 1 day, its
-    cluster for one day less)."""
+    ``day_period``, and so does every day of the year that is more like a
+    critical day than like any other modelled day: *nearest*, per day of
+    the year, the position of its nearest modelled day among the periods of
+    *result* followed by the critical days
+    (``esfex.bridge.adapters.master_nearest_days``). Every weight is the
+    period's count of days, so the weights that scale the periods' costs and
+    energy are the days the seasonal storage runs through. Without *nearest*
+    a critical day stands for itself alone, its cluster for one day less."""
     day_period = list(result.day_period)
     k0 = len(result.period_start_hours)
+    if nearest is not None:
+        if len(nearest) != len(day_period):
+            raise ValueError(f"nearest has {len(nearest)} days, the year has {len(day_period)}")
+        for day, k in enumerate(nearest):
+            if k0 <= int(k) < k0 + len(critical_starts):
+                day_period[day] = int(k)
     for j, start in enumerate(critical_starts):
         day = int(start) // max(1, int(period_length))
         if not 0 <= day < len(day_period):
@@ -264,7 +275,7 @@ def rescale_periods_to_year(
     The periods starting at *period_starts* (``period_length`` steps each)
     stand for the year with *weights* (days of the year each): their
     weighted energy should be the year's. The clustering does not ensure it
-    (Cuba, 12 TSAM periods: PV +8 %, wind −13 %). Each column is scaled on
+    (in one case, 12 TSAM periods: PV +8 %, wind −13 %). Each column is scaled on
     the periods not in *critical* (indices into *period_starts*) by one
     factor so the weighted energy of all periods equals the year's, values
     capped at full availability (1, or the column's own maximum above 1);

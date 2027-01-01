@@ -20,10 +20,10 @@ A node is a geographic aggregation: it owns one or more buses and holds the dema
 | | Centroid (geographic reference): Latitude / Longitude | degrees | Optional reference point (WGS84). **Place** picks it on the map; **View** centres the map on it. |
 | | Static Reserve | MW | Minimum spinning reserve requirement of this node. The requirements of all the nodes of a system are added up and held in the free capacity of any reservable generator or battery of that system (in unit commitment, only committed units count), not only the ones at this node. It is capacity kept free, not energy generated. |
 | | Dynamic Reserve | MW | Frequency-response reserve requirement. Held in the same free capacity as the static reserve (a MW counts once); each unit can give at most `dynamic_reserve_contribution` of its rated power. |
-| | Reserve Duration | h | Duration over which reserve capacity must be sustained. Integer, 0 to 24; default 1. |
+| | Reserve Duration | h | Hours for which the reserve a battery at the node holds by discharging must have stored energy behind it, in the dispatch and in the master. 0: its free power counts whatever it stores. Integer, 0 to 24; default 1. |
 | | Losses | frac | Distribution losses at this node (0.0 to 1.0). A value of 0.03 means 3% of generation is lost in local distribution. |
 | | Trans. Invest Cost | $/MW | Cost per MW of transmission built on a corridor at this node (`transference_invest_cost`): a corridor costs the higher of its two nodes' values. |
-| | Trans. Invest Max | MW | Most MW the master may add over the horizon to a corridor at this node (`transference_invest_max`): a corridor gains at most the smaller of its two nodes' values. 0 = no transmission investment. |
+| | Trans. Invest Max | MW | Most MW the master may add over the horizon to a corridor at this node (`transference_invest_max`): all the lines between two nodes together gain at most the smaller of the two nodes' values. 0 = no transmission investment. |
 | | Trans. Construction Time | years | Years before the transmission built at this node enters service (`transference_lead_time`): a corridor takes the longer of its two nodes' values. |
 | **Demand** | Electric Demand: Load CSV... | path | Hourly demand in MW from a CSV or Excel file (no header row). A single-column file is used as is; with several columns, the column whose position equals the node index is read. The number of hours must match the demand already loaded on the other nodes. |
 | | Forecast | -- | Opens a demand-forecast dialog for this node only, without running the whole Grid Builder. |
@@ -52,8 +52,9 @@ All forms of electricity production: solar PV, wind turbines, diesel engines, ga
 | | Initial Age | years | Age of the unit at the start of the horizon. |
 | | In-Service Year | year | Calendar year the unit enters service, for a plant under construction ([Units under construction](../user-guide/configuration.md#units-under-construction)). **Not given**: Initial Age holds. |
 | | Degradation | fraction/yr | Annual capacity degradation, as a fraction per year: 0.005 means 0.5 %/yr. |
-| | Risk Coefficient | 0-1 | Geographic risk derating factor, normally computed by the Risk workflow. 1.0 = no derating. |
+| | Risk Coefficient | 0-1 | Share of the year the unit is expected in service despite natural hazards, normally computed by the Risk workflow. It multiplies its availability in the plan and in the dispatch. 1.0 = no risk. |
 | **Operating Parameters** | Units | - | Identical units the plant at this node is made of (`num_units`, default 1). Unit commitment commits a whole number of them, each of Rated Power / Units with its own Min Power, start-ups and Min Up / Min Down; the availability is the share of units available. Merging generators in the Grid Builder adds their units up. |
+| | Provides reserves | checkbox | Its headroom (the available capacity it does not generate) counts towards the static and dynamic reserve (`reservable`). A solar, wind or ocean unit, and hydro without a reservoir, hold no reserve whatever the box says; a new unit of those classes, hydro apart, starts unchecked. |
 | | Min Power | pu | Minimum stable output as a fraction of rated power (of one unit's rating when Units > 1). Applied with unit commitment. |
 | | Min Up / Min Down | h | Minimum on / off time after a start / stop. Unit commitment only. |
 | | Ramp Up / Ramp Down | pu/h | Maximum change in output per hour as a fraction of capacity; the limit per time step is `min(1, ramp × resolution)`. Default 1.0; 0 = no limit. |
@@ -119,7 +120,7 @@ All forms of energy storage: lithium-ion, flow batteries, pumped hydro, compress
 | **Lifetime** | Life Time / Initial Age | years | Expected life and age at the start of the horizon. |
 | | In-Service Year | year | Calendar year the battery enters service. **Not given**: Initial Age holds. |
 | | Degradation | fraction/yr | Annual capacity degradation, as a fraction per year (0.01 = 1 %/yr). |
-| | Risk Coefficient | 0-1 | Geographic risk derating factor. 1.0 = no derating. |
+| | Risk Coefficient | 0-1 | Share of the year the battery is expected in service despite natural hazards. It multiplies its power in the plan and in the dispatch. 1.0 = no risk. |
 | **Operating Parameters** | Ramp Up / Ramp Down | pu/h | How fast charge or discharge power may rise / fall, as a fraction of Max Charge / Max Discharge per hour. 0 = no limit. |
 | | Provides reserves | checkbox | Its headroom (unused discharge power plus the charging it can stop) counts towards the static and dynamic reserve. |
 | | Link across periods | checkbox | With [Inter-Period Storage Linking](global-settings.md), carry this battery's level through every day of the year in the master. Off: each TSAM period closes on itself, which makes the master smaller and faster. |
@@ -272,7 +273,7 @@ Point" and "Fuel Source".)
 
 | Field | Unit | Description |
 |-------|------|-------------|
-| Name | -- | Source name (e.g., "Port of Mariel LNG Terminal") |
+| Name | -- | Source name (e.g., "North Port LNG Terminal") |
 | Node | -- | Associated network node |
 | Latitude / Longitude | degrees | Position on the map |
 | Fuels | -- | Fuel types supplied here (**Add** / **Remove**). |
@@ -448,6 +449,7 @@ Technology catalogue entries (Element Tree: right-click **Technologies > Add Tec
 | | Construction Time | Only for an entry of the system's `technologies` or `battery_technologies` (same key, or same name): years of construction before what the master builds enters service (`lead_time`, 0 by default) |
 | | Degradation Rate | Annual degradation (fraction) |
 | | Efficiency at Rated / Efficiency at Min | Conversion efficiencies |
+| | Provides reserves | Only for an entry of the system's `technologies` or `battery_technologies` (same key, or same name): whether what the master builds of it holds reserve (`reservable`). A solar, wind, ocean or hydro technology holds none whatever the box says |
 | | Link across periods | Only for an entry of the system's `battery_technologies` (same key, or same name): whether the level of the batteries it builds links the TSAM periods in the master |
 | | Delete Technology | Deletes the entry after a confirmation |
 

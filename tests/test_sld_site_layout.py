@@ -1,8 +1,7 @@
 """Geographic site layout of the single-line diagram.
 
-Large systems used to be drawn as one row of node columns: 51:1 (Cuba,
-398 buses), 170:1 (Hokkaido, 1 435 buses) or ~1000:1 (Japan, 296 buses)
-aspect ratios, every line crossing half the diagram, and minutes of
+Large systems used to be drawn as one row of node columns: 51:1 (398 buses),
+170:1 (1 435 buses) or ~1000:1 (296 buses) aspect ratios, every line crossing half the diagram, and minutes of
 routing. With bus coordinates the SLD now groups buses into sites
 (substations / line junctions), lays each site out as a compact block and
 places the blocks on a grid that follows the geography, routing lines
@@ -89,8 +88,8 @@ def test_a_bus_with_nothing_on_it_is_a_substation_not_a_junction():
 def test_site_that_is_a_whole_node_takes_the_node_name():
     meta = {"a": _meta(220, node=3, name="Bus A"), "b": _meta(110, node=3, name="Bus B")}
     pos = {"a": (22.0, -80.0), "b": (22.0, -80.0)}
-    sites = detect_sites(meta, [], pos, {"a"}, node_names={3: "Matanzas"})
-    assert sites[0].name == "Matanzas"
+    sites = detect_sites(meta, [], pos, {"a"}, node_names={3: "Harbour"})
+    assert sites[0].name == "Harbour"
 
 
 def test_positions_none_without_geography():

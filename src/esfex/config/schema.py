@@ -3,7 +3,7 @@ Pydantic configuration schema for ESFEX.
 
 Defines strongly-typed dataclass models for all configuration entities:
 - ESFEXConfig: Top-level configuration container
-- SystemConfig: Per-system (e.g., Cuba, Jamaica) configuration
+- SystemConfig: Per-system (e.g., Mainland, Island) configuration
 - GeneratorConfig, BatteryConfig, NodeConfig, FuelConfig, etc.
 """
 
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal, Optional, Union
+from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import (
     BaseModel,
@@ -455,7 +455,11 @@ class NodeConfig(BaseModel):
     )
     reserve_static: list[float] = Field(default_factory=list, description="Static reserve requirement per node (MW)")
     reserve_dynamic: list[float] = Field(default_factory=list, description="Dynamic reserve requirement per node (MW)")
-    reserve_duration: list[int] = Field(default_factory=list, description="Reserve duration per node (hours)")
+    reserve_duration: list[int] = Field(
+        default_factory=list,
+        description="Hours per node for which the reserve a battery at the node holds by "
+        "discharging must have stored energy behind it, in the dispatch and in the master. "
+        "0: the battery's free power counts whatever it stores. Empty: 1 hour at every node")
     losses: list[float] = Field(default_factory=list, description="Transmission losses per node (fraction)")
     transference_invest_cost: list[float] = Field(default_factory=list, description="Transmission investment cost per node ($/MW); a corridor costs the higher of its two ends")
     transference_invest_max: list[float] = Field(default_factory=list, description="Max transmission investment over the horizon (MW)")
@@ -764,6 +768,16 @@ def is_variable_renewable(unit_type, fuel, reservoir_capacity: float = 0.0) -> b
     return key in HYDRO_FUELS and not (reservoir_capacity or 0.0) > 0
 
 
+def default_reservable(unit_type, fuel) -> bool:
+    """What a new generator declares in ``reservable``: every unit holds
+    reserve except a renewable with nothing to dispatch (sun, wind, ocean,
+    no fuel). Hydro is declared reservable: the model gives it reserve at
+    the nodes where it has a reservoir (:func:`is_variable_renewable`).
+    """
+    return not (canonical_unit_type(unit_type) == "Renewable"
+                and _fuel_key(fuel) in VARIABLE_RENEWABLE_FUELS)
+
+
 def is_committed_unit(unit_type, fuel, reservoir_capacity=None) -> bool:
     """Whether a generator is committed in unit commitment at any node
     (on/off status, start-ups, minimum stable output, minimum up and down
@@ -941,9 +955,10 @@ class GeneratorConfig(BaseModel):
 
     risk_coefficient: list[float] = Field(
         default_factory=lambda: [1.0],
-        description="Per-node geographic risk derating factor (0-1). "
-        "Computed from hazard exposure and component fragility. "
-        "1.0 = no risk derating; 0.82 = 18% capacity derating.",
+        description="Per-node share of the year the unit is expected in service despite "
+        "natural hazards (0-1), from hazard exposure and component fragility. It multiplies "
+        "its availability in every hour, in the plan and in the dispatch. "
+        "1.0 = no risk; 0.82 = 18% less power.",
     )
 
 
@@ -1037,9 +1052,10 @@ class BatteryConfig(BaseModel):
 
     risk_coefficient: list[float] = Field(
         default_factory=lambda: [1.0],
-        description="Per-node geographic risk derating factor (0-1). "
-        "Computed from hazard exposure and component fragility. "
-        "1.0 = no risk derating; 0.82 = 18% capacity derating.",
+        description="Per-node share of the year the unit is expected in service despite "
+        "natural hazards (0-1), from hazard exposure and component fragility. It multiplies "
+        "its availability in every hour, in the plan and in the dispatch. "
+        "1.0 = no risk; 0.82 = 18% less power.",
     )
 
 
@@ -1060,6 +1076,17 @@ class TechnologyConfig(BaseModel):
     name: str
     type: Literal["Renewable", "Non-renewable"]
     fuel: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reservable_by_class(cls, data):
+        """Not given, ``reservable`` is what the model gives the units built
+        of it: no reserve to a variable renewable (a technology has no
+        reservoir, so hydro is one)."""
+        if isinstance(data, dict) and "reservable" not in data:
+            variable = is_variable_renewable(data.get("type"), data.get("fuel"))
+            data = {**data, "reservable": not variable}
+        return data
 
     @field_validator("type", mode="before")
     @classmethod
@@ -1118,13 +1145,17 @@ class TechnologyConfig(BaseModel):
     min_down: list[int] = Field(default_factory=lambda: [0], description="Min down time per node (hours)")
     frequency_hz: float = Field(default=50.0, gt=0, description="Operating frequency (Hz)")
     current_type: Literal["AC", "DC", "AC_DC"] = Field(default="AC", description="Current type")
-    reservable: bool = True
+    reservable: bool = Field(
+        default=True,
+        description="The units it builds hold reserve with their headroom. Not given: "
+        "false for a variable renewable (sun, wind, ocean, water), true for the others")
     decommissioning_cost: list[float] = Field(default_factory=lambda: [0.0], description="Decommissioning cost ($/MW)")
     risk_coefficient: list[float] = Field(
         default_factory=lambda: [1.0],
-        description="Per-node geographic risk derating (0-1). Reduces effective capacity "
-        "credit to account for hazard exposure. Computed from node hazard intensity "
-        "and component fragility via the Risk Workbench.",
+        description="Per-node share of the year what is built is expected in service despite "
+        "natural hazards (0-1), from the node's hazard intensity and component fragility via "
+        "the Risk Workbench. It multiplies its availability in every hour, in the plan and in "
+        "the dispatch.",
     )
     color: Optional[str] = Field(default=None, description="Display color hex code (e.g. '#FF0000') for results visualization")
 
@@ -1170,8 +1201,9 @@ class BatteryTechnologyConfig(BaseModel):
     decommissioning_cost: list[float] = Field(default_factory=lambda: [0.0], description="Decommissioning cost ($/MW)")
     risk_coefficient: list[float] = Field(
         default_factory=lambda: [1.0],
-        description="Per-node geographic risk derating (0-1). Reduces effective capacity "
-        "credit to account for hazard exposure.",
+        description="Per-node share of the year what is built is expected in service despite "
+        "natural hazards (0-1). It multiplies its availability in every hour, in the plan and "
+        "in the dispatch.",
     )
     # Operating fields of the batteries it builds (as in BatteryConfig)
     ramp_up: list[float] = Field(
@@ -2104,7 +2136,8 @@ class MasterProblemConfig(BaseModel):
         description="Critical days the master models besides the representative days "
         "(or TSAM periods): the days of the horizon with the largest net load (lowest "
         "renewable supply against demand), chosen once for every planning year, each "
-        "standing for one day of the year. 0 disables them.",
+        "standing for the days of the year most like it, itself included. 0 disables "
+        "them.",
     )
     storage_firm_hours: Optional[float] = Field(
         default=None, gt=0,
@@ -2165,7 +2198,9 @@ class MasterProblemConfig(BaseModel):
         "(solver_method, in either), a monolithic master is solved by interior "
         "point on the augmented system, without crossover (solver_method: ipm, "
         "hipo_system: augmented, run_crossover: 'off'), and by the simplex when "
-        "that method does not decide it.",
+        "that method does not decide it. With Gurobi and no method set, it is "
+        "solved by barrier without crossover (method: barrier, crossover: off), "
+        "and by Gurobi's own choice when barrier does not decide it.",
     )
 
     # TSAM (Time-Series Aggregation Method)
@@ -2375,7 +2410,20 @@ class SystemConfig(BaseModel):
         description="Yearly cost of a life-extended MW, as a fraction of the unit's "
         "invest_cost")
     sim_rooftop: bool = Field(default=False, alias="SIM_ROOFTOP")
-    target_re_penetration: float = Field(default=1.0, ge=0, le=1, alias="TARGET_RE_PENETRATION")
+    target_re_penetration: float = Field(
+        default=1.0, ge=0, le=1, alias="TARGET_RE_PENETRATION",
+        description="Renewable share of the total generation (and of the net "
+                    "imports from other systems) asked for in the "
+                    "last planned year (0: none). Not used when "
+                    "target_re_penetration_by_year has any year")
+    target_re_penetration_by_year: dict[int, Annotated[float, Field(ge=0, le=1)]] = Field(
+        default_factory=dict,
+        description="Renewable share of the total generation (and of the net "
+                    "imports from other systems) asked for in each "
+                    "named calendar year, {2030: 0.4, 2050: 1.0}, in place of "
+                    "target_re_penetration. The other years have no target; in "
+                    "a myopic run they follow the straight line between the "
+                    "named years")
     min_annual_increment: float = Field(default=0.01, ge=0, alias="MIN_ANNUAL_INCREMENT")
     max_annual_increment: float = Field(
         default=0.10, ge=0, alias="MAX_ANNUAL_INCREMENT",
@@ -2461,7 +2509,21 @@ class SystemConfig(BaseModel):
     reserve_static_default_ratio: float = Field(default=0.15, ge=0, le=1, description="Default static reserve as fraction of demand")
     demand_shift_cost_rate: float = Field(default=0.1, ge=0, description="Cost rate per hour of demand shift distance")
     dynamic_reserve_contribution: float = Field(default=0.5, ge=0, le=1, description="Fraction of rated_power for dynamic reserve")
-    reserve_margin: float = Field(default=1.15, ge=1.0, description="Capacity adequacy reserve margin (e.g. 1.15 = 15%)")
+    reserve_margin: float = Field(
+        default=1.15, ge=1.0,
+        description="Margin of the master's capacity adequacy rule (e.g. 1.15 = 15%); read only "
+        "with planning_reserve on")
+    operating_reserve: bool = Field(
+        default=True,
+        description="Hold the operating reserve: the static and dynamic requirements of the "
+        "nodes (reserve_static, reserve_dynamic, reserve_static_default_ratio), in the "
+        "dispatch and in the master's days. False: the system requires no operating reserve")
+    planning_reserve: bool = Field(
+        default=False,
+        description="Require the master's capacity reserve: firm capacity for each node's "
+        "peak × reserve_margin (capacity adequacy), for a plan that must meet an imposed "
+        "margin. Off, the master has no adequacy rule: its representative and critical days "
+        "decide the capacity")
     npv_annual_return_rate: float = Field(default=0.15, ge=0, le=1, description="An existing battery's yearly revenue in its NPV, as a fraction of its power investment cost (invest_cost × MW), for the NPV-based retirement")
     # NPV-based retirement of existing units (development runs)
     npv_retirement: bool = Field(
@@ -3034,7 +3096,7 @@ class ESFEXConfig(BaseModel):
     @property
     def unknown_keys(self) -> list[str]:
         """Keys of the loaded file that ESFEX ignores (misspelt or obsolete),
-        as dotted paths such as ``systems.Cuba.generators.gas_1.dorop``."""
+        as dotted paths such as ``systems.mainland.generators.gas_1.dorop``."""
         return list(self._unknown_keys)
 
     @model_validator(mode="after")

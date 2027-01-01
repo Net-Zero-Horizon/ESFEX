@@ -64,7 +64,7 @@ def merge_contiguous_line_segments(
     three or more lines meet, or where the circuit count changes, stays a
     break, and each line keeps the circuits its own tags give it. Giving the
     whole chain the highest count of its segments overstated the circuit
-    length of the network (by 19 % in Japan and 15 % in Cuba).
+    length of the network (by 19 % and 15 % in two countries).
 
     Real geometry is preserved: segments are only concatenated.
     """

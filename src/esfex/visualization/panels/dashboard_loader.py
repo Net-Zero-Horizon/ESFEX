@@ -31,7 +31,8 @@ from esfex.visualization.panels.results_charts import (
     _open_summary_results,
     _open_system_config,
     _sorted_scenarios,
-    _system_node_range as _system_node_range_root,
+    _system_nodes,
+    _hours_of,
     _DATASET_T,
     _GROUP_T,
 )
@@ -45,7 +46,7 @@ def _collect_arrays(grp: h5py.Group, key: str) -> list[tuple[str, np.ndarray]]:
     Tolerates both layouts ESFEX uses:
       * Single 3D Dataset under the key (legacy).
       * Group of per-element Datasets (current; one Dataset per
-        generator name, e.g. ``lcoe/Cuba - Antonio Maceo Thermoelectric``).
+        generator name, e.g. ``lcoe/Mainland - North Thermoelectric``).
     Returns an empty list if the key is missing or is neither.
     """
     if key not in grp:
@@ -221,7 +222,7 @@ class DashboardLoader:
     fields the JS just asked for.
 
     The ``base_prefix`` argument is the same prefix the matplotlib
-    charts use (e.g. ``"systems/Cuba"`` for per-system view, ``""``
+    charts use (e.g. ``"systems/Mainland"`` for per-system view, ``""``
     for the legacy root layout). It selects which ``summary_results``
     and ``detailed_results`` branch to read.
     """
@@ -355,7 +356,7 @@ class DashboardLoader:
         # ``summary_results.renewable_penetration`` is unreliable when
         # the solver places investment generators in the global model
         # rather than the per-system one — the per-system summary then
-        # under-counts renewable share (we observed a Cuba run where
+        # under-counts renewable share (we observed a run where
         # summary said 10% but the actual mix was 57%). Deriving from
         # the mix ensures the Trajectory line and the Mix stack agree
         # by construction, regardless of solver bookkeeping quirks.
@@ -454,7 +455,7 @@ class DashboardLoader:
             # Normalise to (nodes, hours) — ``demand`` is stored (hours, nodes)
             # while per-node result arrays are (nodes, hours) — so the node
             # slice and per-hour sum below act on the right axes. Without it,
-            # nodes > hours (all of Japan: 72 nodes > 24 h) mis-reads demand and
+            # nodes > hours (72 nodes > 24 h in one case) mis-reads demand and
             # inflates the shed share (184% instead of the true 69%).
             arr = orient_to_node_hours(arr, n_hours)
             s = arr.sum(axis=0).astype(float)
@@ -544,7 +545,7 @@ class DashboardLoader:
             return default_color
 
         trajectory = {
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "lmp": [float(v) for v in ep],
             "load_shed_mw": [float(v) for v in load_shed],
             "demand_mw": [float(v) for v in demand],
@@ -595,7 +596,7 @@ class DashboardLoader:
             })
 
         mix = {
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "series_pos": series,
             "series_neg": series_neg,
             "demand_mw": [float(v) for v in demand],
@@ -841,10 +842,12 @@ class DashboardLoader:
                 ]
             return [None] * len(years_view)
 
-        # Read per-system first so each subsystem's trajectory shows
-        # its own cost curve; fall back to the root only when the
-        # per-system summary is absent.
+        # The summary's cost is the whole run's. One system of a joint run
+        # has the cost of its own units, as in its Total Cost card.
         cost = _vec("total_cost", prefer_root=False)
+        if _system_nodes(f, bp) is not None:
+            own = [self._per_system_cost(f, bp, y) for y in years_view]
+            cost = [None if c is None else c["total"] for c in own]
         re_pen = _vec("renewable_penetration")
         co2 = _vec("co2_emissions")
 
@@ -874,6 +877,7 @@ class DashboardLoader:
         # Renewable GWh per year by the units' own rule; None for a year
         # whose datasets do not carry it (older exports)
         re_gwh: list[Optional[float]] = []
+        tres = int(f.attrs.get("temporal_resolution_hours", 1))
         for y in years_view:
             sc_key = f"year_{y}_threshold_0"
             try:
@@ -898,7 +902,7 @@ class DashboardLoader:
                     tech = self._canonical_tech(gen_name, fuel_map, system)
                 # arr shape is [nodes, hours] — sum over both axes for
                 # annual generation in MWh; convert to GWh.
-                total_gwh = float(np.nansum(arr)) / 1000.0
+                total_gwh = float(np.nansum(arr)) * tres / 1000.0
                 year_totals[tech] = year_totals.get(tech, 0.0) + total_gwh
                 is_re = (_unit_is_renewable(gen_grp, gen_name)
                          if gen_grp is not None else None)
@@ -1116,8 +1120,8 @@ class DashboardLoader:
     # attrs are model-wide scalars: the same numbers regardless of which
     # subsystem the user picks. That's by design in the Julia
     # ``CostBreakdown`` struct (``types.jl:1429``) — every component is a
-    # ``Float64``, not a vector. To answer "what does Cuba cost vs
-    # IslaJuventud", we re-compute the operational components in Python
+    # ``Float64``, not a vector. To answer "what does one system cost vs
+    # another", we re-compute the operational components in Python
     # by walking the per-node-per-hour datasets the solver already
     # exports and weighting them with the per-node cost coefficients
     # from ``system_configuration``. This reproduces what
@@ -1205,10 +1209,14 @@ class DashboardLoader:
 
         # A subsystem's scenario is a view whose node axis is already this
         # system's nodes (``_open_scenario``); the configs' per-node lists
-        # stay global, so its row k is global node ``node0 + k``. The root
+        # stay global, so its row k is global node ``nodes[k]``. The root
         # (single system) and a legacy per-system mirror are read as is.
-        rng = self._system_node_range(f, bp)
-        node0 = rng[0] if (rng is not None and isinstance(sc, _SlicedScenarioView)) else 0
+        nodes = _system_nodes(f, bp)
+        sliced = nodes is not None and isinstance(sc, _SlicedScenarioView)
+
+        def _node(k: int) -> int:
+            return int(nodes[k]) if sliced else k
+
         tres = int(f.attrs.get("temporal_resolution_hours", 1))
 
         from esfex.models.financial_analysis import (
@@ -1261,14 +1269,12 @@ class DashboardLoader:
             if arr.ndim < 2:
                 # Treat as node-0 series.
                 energy_by_node = np.array([float(np.nansum(arr)) * tres])
-                lo = 0
             else:
                 energy_by_node = np.nansum(arr, axis=1) * tres
-                lo = node0
             # Share of the year these steps cover (fixed O&M is $/MW·yr)
             year_share = arr.shape[-1] * tres / HOURS_STD_YEAR
             for k, e in enumerate(energy_by_node):
-                n = lo + k
+                n = _node(k) if arr.ndim >= 2 else 0
                 # Fixed O&M on the power in service, whether or not it ran
                 fix_c += (self._attr_at_node(cfg, "fixed_cost", n)
                           * self._attr_at_node(cfg, "rated_power", n) * year_share)
@@ -1302,8 +1308,8 @@ class DashboardLoader:
                     if st == 0:
                         continue
                     startup_c += float(st) * self._attr_at_node(
-                        cfg, "start_up_cost", node0 + k
-                    ) / num_units_at(ds, node0 + k)
+                        cfg, "start_up_cost", _node(k)
+                    ) / num_units_at(ds, _node(k))
 
         # Battery maintenance: (charge + discharge) × per-node coeff.
         # (A set gave an arbitrary order, paired with bat_cfgs by position.)
@@ -1316,22 +1322,20 @@ class DashboardLoader:
             if d_arr.ndim == 2:
                 share = d_arr.shape[-1] * tres / HOURS_STD_YEAR
                 for k in range(d_arr.shape[0]):
-                    fix_c += (self._attr_at_node(cfg, "fixed_cost", node0 + k)
-                              * self._attr_at_node(cfg, "MaxDischargePower", node0 + k)
+                    fix_c += (self._attr_at_node(cfg, "fixed_cost", _node(k))
+                              * self._attr_at_node(cfg, "MaxDischargePower", _node(k))
                               * share)
             for arr in (c_arr, d_arr):
                 if arr.size == 0:
                     continue
                 if arr.ndim < 2:
                     energy_by_node = np.array([float(np.nansum(arr)) * tres])
-                    lo = 0
                 else:
                     energy_by_node = np.nansum(arr, axis=1) * tres
-                    lo = node0
                 for k, e in enumerate(energy_by_node):
                     if e == 0:
                         continue
-                    n = lo + k
+                    n = _node(k) if arr.ndim >= 2 else 0
                     bat_maint_c += float(e) * self._attr_at_node(
                         cfg, "maintenance_cost", n
                     )
@@ -1343,7 +1347,7 @@ class DashboardLoader:
             inv_cost = sum(
                 usd for _, node, usd in year_outlay(
                     f, sc_key, _load_tech_configs(f, ""), _load_bat_tech_configs(f, ""))
-                if rng is None or rng[0] <= node < rng[1])
+                if nodes is None or node in nodes)
 
         components = {
             "fuel_cost": fuel_c,
@@ -1664,29 +1668,10 @@ class DashboardLoader:
             })
 
         return {
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(
+                n_hours, int(f.attrs.get("temporal_resolution_hours", 1))),
             "series": series,
         }
-
-    def _system_node_range(self, f: h5py.File, bp: str) -> Optional[tuple[int, int]]:
-        """Global node index range [lo, hi) owned by the system behind
-        ``bp`` (e.g. ``systems/Cuba``), from the run's subsystem offsets.
-        Returns None for single-system runs (→ use all nodes)."""
-        if not bp:
-            return None
-        name = bp.split("/")[-1]
-        a = f.attrs
-        names = a.get("subsystem_names")
-        offs = a.get("subsystem_offsets")
-        counts = a.get("subsystem_node_counts")
-        if names is None or offs is None or counts is None:
-            return None
-        names = [n.decode() if isinstance(n, bytes) else str(n) for n in names]
-        try:
-            i = names.index(name)
-        except ValueError:
-            return None
-        return (int(offs[i]), int(offs[i]) + int(counts[i]))
 
     def _investment_mw(self, f: h5py.File, bp: str, year: int) -> Optional[float]:
         # Legacy/dispatch layout: dedicated investment datasets under the
@@ -1710,11 +1695,11 @@ class DashboardLoader:
         # model as per-scenario attrs ``investment_*_power_{t}_{n}`` keyed
         # by global node index. Per-system scenarios carry none, so read
         # the root and attribute each node-indexed addition to this system
-        # via its subsystem node range.
+        # via its nodes.
         root_path = f"detailed_results/year_{year}_threshold_0"
         if root_path not in f:
             return None
-        rng = self._system_node_range(f, bp)
+        nodes = _system_nodes(f, bp)
         total, found = 0.0, False
         for attr_key, attr_val in f[root_path].attrs.items():
             if not attr_key.startswith("investment_") or "_power_" not in attr_key:
@@ -1724,7 +1709,7 @@ class DashboardLoader:
                 val = float(attr_val)
             except (TypeError, ValueError):
                 continue
-            if rng is not None and not (rng[0] <= node < rng[1]):
+            if nodes is not None and node not in nodes:
                 continue
             total += val
             found = True
@@ -1740,11 +1725,11 @@ class DashboardLoader:
     # do NOT match the ``@name`` attribute the solver wrote into
     # ``system_configuration/generators``: the dataset key often
     # comes from an OSM/geo lookup (e.g.
-    # ``"Cuba - 10 De Octubre (nuevitas) Powerplant"``) while the
-    # config name is ``"Cuba/Termoeléctrica 10 de Octubre"``. So an
+    # ``"Mainland - 5 De Mayo (north port) Powerplant"``) while the
+    # config name is ``"Mainland/Termoeléctrica 5 de Mayo"``. So an
     # exact-string lookup misses most plants and the chart falls
     # back to keyword guessing on the dataset name — which in turn
-    # only matched English keywords, so all Cuban Spanish names
+    # only matched English keywords, so all Spanish names
     # (``Parque Fotovoltaico``, ``Eólico``, ``Hidroeléctrica``,
     # ``Bioeléctrica``, ``Termoeléctrica``) ended up in "Other".
     #
@@ -1763,8 +1748,8 @@ class DashboardLoader:
         config plant name plus its declared fuel. Lookup is a
         token-intersection score (see :meth:`_canonical_tech`), not
         an exact-string compare — that lets us match
-        ``"Cuba/Termoeléctrica 10 de Octubre"`` (config) against
-        ``"Cuba - 10 De Octubre (nuevitas) Powerplant"`` (dataset).
+        ``"Mainland/Termoeléctrica 5 de Mayo"`` (config) against
+        ``"Mainland - 5 De Mayo (north port) Powerplant"`` (dataset).
         """
         if system in self._fuel_map_cache:
             return self._fuel_map_cache[system]
@@ -1793,8 +1778,7 @@ class DashboardLoader:
     _STOPWORDS = frozenset({
         "the", "de", "del", "la", "el", "los", "las", "y", "and",
         "power", "powerplant", "powerstation", "station", "plant",
-        "node", "generator", "investment", "cuba", "islajuventud",
-        "isla", "juventud", "thermoelectric", "thermoelec",
+        "node", "generator", "investment", "thermoelectric", "thermoelec",
         # Frequent Spanish prefixes that appear in many plant names
         # but don't disambiguate them:
         "parque", "central", "ramal",
@@ -1811,14 +1795,17 @@ class DashboardLoader:
         """
         import re
         # Normalise separators and parens to whitespace
-        cleaned = re.sub(r"[\/\-\(\)\[\]]+", " ", name.lower())
-        sys_lower = system.lower()
+        def split(text: str) -> list[str]:
+            return re.sub(r"[\/\-\(\)\[\]]+", " ", text.lower()).split()
+
+        # Each word of the system's name ("South Island"), as it leads every name
+        sys_tokens = {t.strip(".,;:") for t in split(system)}
         tokens = set()
-        for raw in cleaned.split():
+        for raw in split(name):
             t = raw.strip(".,;:")
             if not t:
                 continue
-            if t in cls._STOPWORDS or t == sys_lower:
+            if t in cls._STOPWORDS or t in sys_tokens:
                 continue
             tokens.add(t)
         return tokens
@@ -1861,7 +1848,7 @@ class DashboardLoader:
 
     # Substring keyword fallback. Order matters: more specific keys
     # must come before generic ones (``"fuel oil"`` before ``"oil"``).
-    # Mixes English + Spanish to cover Cuban plant naming conventions.
+    # Mixes English + Spanish to cover Spanish plant naming conventions.
     _KEYWORD_BUCKETS = (
         # Renewable — Solar / PV
         ("fotovoltaic",    "Solar"),
@@ -1927,7 +1914,7 @@ class DashboardLoader:
              name mismatch (Spanish display name vs OSM-derived key).
           2. **Single-token + unique fuel match**: if exactly one
              config entry shares ≥1 token, accept it (handles short
-             names with one distinctive word, e.g. ``"Hanabanilla"``).
+             names with one distinctive word, e.g. ``"Riverbend"``).
           3. **Keyword fallback**: substring match on the lowercased
              name against the extended ES+EN keyword list.
           4. ``"Other"`` if everything fails (so a single bucket

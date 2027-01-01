@@ -449,8 +449,8 @@ every variable of it there is 0 at the optimum. Of the nodes it reaches, it
 `holds` some only with a tank or a carried-over level (`initial_storage_level`
 is a share of the configured tank: without one it is no level), and it is
 `use`d only by a unit or a non-electric demand there: a
-node that only passes the fuel on needs neither a level nor a shortfall. On
-Cuba (136 nodes, 5 fuels) most pairs of fuel and node are such. Hydrogen
+node that only passes the fuel on needs neither a level nor a shortfall. In
+a case of 136 nodes and 5 fuels most pairs of fuel and node are such. Hydrogen
 keeps every role at every node: the electrolyzers' output fills its tank at
 their node.
 """
@@ -847,10 +847,8 @@ function add_primary_energy_constraints!(
                     key = (fuel_name, sector)
                     required = ne_required(ne_demand, key, n, p)
                     required > 0 || continue
-                    @constraint(model,
-                        vars.non_electric_consumption_periodic[key][n, p] <= required,
-                        base_name = "pp_ne_max_$(fuel_name)_$(sector)_$(n)_$(p)"
-                    )
+                    limit_above!(model, vars.non_electric_consumption_periodic[key][n, p], required,
+                                 () -> "pp_ne_max_$(fuel_name)_$(sector)_$(n)_$(p)")
                     # Each sector's unmet demand has its own slack, priced at
                     # non_electric_demand_loss (one shared fuel slack used to
                     # cover every sector at once).
@@ -887,10 +885,8 @@ function add_primary_energy_constraints!(
                     carried == 0 || (period_cap = max(0.0, period_cap + carried))
                 end
 
-                @constraint(model,
-                    vars.fuel_transport_periodic[fuel_name][r, p] <= period_cap,
-                    base_name = "pp_transport_cap_$(fuel_name)_r$(r)_$(p)"
-                )
+                limit_above!(model, vars.fuel_transport_periodic[fuel_name][r, p], period_cap,
+                             () -> "pp_transport_cap_$(fuel_name)_r$(r)_$(p)")
             end
         end
     end
@@ -951,8 +947,8 @@ function add_primary_energy_constraints!(
             add_to_expression!(arr[n, t], due)
             (overflow === nothing || !haskey(overflow, (n, t))) && continue
             add_to_expression!(arr[n, t], -1.0, overflow[n, t])
-            @constraint(model, overflow[n, t] <= due,
-                base_name = "hr_arrival_overflow_max_$(fuel_name)_$(n)_$(t)")
+            limit_above!(model, overflow[n, t], due,
+                         () -> "hr_arrival_overflow_max_$(fuel_name)_$(n)_$(t)")
         end
         arrivals[fuel_name] = arr
         departures[fuel_name] = dep
@@ -1056,10 +1052,8 @@ function add_primary_energy_constraints!(
                 # used to be unbounded, a free buffer within the window).
                 # Where the fuel is not held its level is the fixed 0.
                 if holds(fuel_name, n)
-                    @constraint(model,
-                        vars.fuel_storage_level_hourly[fuel_name][n, t+1] <= total_cap,
-                        base_name = "hr_storage_max_$(fuel_name)_$(n)_$(t)"
-                    )
+                    limit_above!(model, vars.fuel_storage_level_hourly[fuel_name][n, t+1], total_cap,
+                                 () -> "hr_storage_max_$(fuel_name)_$(n)_$(t)")
                 end
 
                 # Coverage only where the fuel is used: elsewhere

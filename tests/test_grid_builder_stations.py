@@ -1,7 +1,7 @@
 """Back-to-back stations in the Grid Builder.
 
 A back-to-back station has no DC line in OpenStreetMap, so the build gave it
-no converter: Japan came out without its three 50/60 Hz stations
+no converter: the three 50/60 Hz stations of Japan were missing
 (Shin-Shinano, Sakuma, Higashi-Shimizu). The bundled register holds those
 stations with their rated power and the frequency and voltage of each side.
 One that joins two frequencies is placed from it; one between two networks

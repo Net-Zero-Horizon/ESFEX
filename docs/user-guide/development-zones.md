@@ -11,7 +11,7 @@ A zone captures:
 - **Interconnection cost**: line + transformer cost per MW, from the zone to the bus it connects to.
 - **Technology scope**: which generators, technologies and storage the zone applies to.
 
-Zones work in single-node, multi-node and multi-system runs. When several systems are merged, a zone's technology and unit keys become `<system>__<key>` like the rest of the merged configuration, and its `target_bus` follows the merged bus numbering.
+Zones work in single-node, multi-node and multi-system runs. When several systems are merged, a zone's technology and unit keys become `<system>__<key>` like the rest of the merged configuration, and its `target_bus` follows the merged bus numbering. A zone belongs to its own system, in the plan and in the dispatch: what is built there counts for that system's renewable target, growth cap, curtailment limit and CO₂ budget.
 
 ---
 
@@ -25,8 +25,6 @@ Zones work in single-node, multi-node and multi-system runs. When several system
 3. **Connection bus**: `target_bus` if given; otherwise the existing bus whose parent node is closest to the zone (haversine distance between the zone position and the node coordinates). Without node coordinates, bus 0 is used at distance 0.
 4. **Interconnection**: a candidate line `zone_link_<name>` joins the zone bus to the connection bus. It starts at 0 MW, and its length is the zone-to-node distance. The master expands it through transmission investment: the zone node's `transference_invest_cost` is set to the interconnection cost, and its `transference_invest_max` to `max_capacity_mw` (1,000,000 MW when `max_capacity_mw` is null). If the connection node has its own, higher `transference_invest_cost`, that cost applies instead (a corridor costs the higher of its two ends). Its construction time is the connection node's `transference_lead_time`. The capacity the master builds is added to this line in the dispatch. The adjacency matrix also grows from N×N to (N+Z)×(N+Z).
 5. **Per-node arrays**: every generator, battery, technology, battery technology and electrolyzer gets one more entry per zone, in every per-node list. Matched units get values copied from the connection node (see [Matching](#matching)); unmatched units get zero investment there; installed capacity (rated power, storage capacity, reservoir data, electrolyzer rating) is 0 in the zone.
-
-In a multi-node run the master works on a node-level network and the dispatch on the bus-level network. The zone is added to both with the same virtual node index, so the interconnection the master builds lands on the zone line of the dispatch network.
 6. **Demand and profiles**: demand gets a zero column per zone node, and every cached availability and reservoir inflow profile gets a column copied from the connection node (a zone node has no reservoir, so its inflow column is never read).
 
 

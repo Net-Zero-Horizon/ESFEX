@@ -510,6 +510,7 @@ def _export_hourly_data(
                     for attr_key in ["total_generation", "total_revenue", "average_selling_price", "technology_type"]:
                         if attr_key in tech_data:
                             tg.attrs[attr_key] = tech_data[attr_key]
+                    tg.attrs["units"] = "MWh, $, $/MWh"
                     if "prices_weights" in tech_data and isinstance(tech_data["prices_weights"], np.ndarray):
                         ds = tg.create_dataset("prices_weights", data=tech_data["prices_weights"],
                                                chunks=True, compression="gzip")

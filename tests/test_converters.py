@@ -1601,8 +1601,8 @@ class TestBlocksToJuliaCostSegments:
         mock_jl_vec = MagicMock()
 
         def seval_side_effect(expr):
-            if expr == "CostSegment[]":
-                return mock_jl_vec
+            if expr == "Vector{CostSegment}":
+                return MagicMock(return_value=mock_jl_vec)
             if expr == "push!":
                 return mock_push
             return MagicMock()
@@ -1632,8 +1632,8 @@ class TestBlocksToJuliaCostSegments:
         mock_jl_vec = MagicMock()
 
         def seval_side_effect(expr):
-            if expr == "CostSegment[]":
-                return mock_jl_vec
+            if expr == "Vector{CostSegment}":
+                return MagicMock(return_value=mock_jl_vec)
             if expr == "push!":
                 return mock_push
             return MagicMock()
@@ -1679,8 +1679,8 @@ class TestBlocksToJuliaCostSegments:
         mock_jl_vec = MagicMock()
 
         def seval_side_effect(expr):
-            if expr == "CostSegment[]":
-                return mock_jl_vec
+            if expr == "Vector{CostSegment}":
+                return MagicMock(return_value=mock_jl_vec)
             return MagicMock()
 
         mock_jl.seval.side_effect = seval_side_effect
@@ -1712,7 +1712,7 @@ class TestBuildGenCostCurvesDict:
 
         def seval_side_effect(expr):
             if "Dict{Int, Dict{Int" in expr:
-                return mock_outer
+                return MagicMock(return_value=mock_outer)
             return MagicMock()
 
         mock_jl.seval.side_effect = seval_side_effect
@@ -1744,10 +1744,10 @@ class TestBuildGenCostCurvesDict:
         def seval_side_effect(expr):
             if "Dict{Int, Dict{Int, Vector" in expr:
                 call_count["outer"] += 1
-                return mock_outer
+                return MagicMock(return_value=mock_outer)
             if "Dict{Int, Vector" in expr:
                 call_count["inner"] += 1
-                return mock_inner
+                return MagicMock(return_value=mock_inner)
             return MagicMock()
 
         mock_jl.seval.side_effect = seval_side_effect
@@ -1786,7 +1786,7 @@ class TestBuildGenCostCurvesDict:
 
         def seval_side_effect(expr):
             if "Dict{Int, Dict{Int, Vector" in expr:
-                return mock_outer
+                return MagicMock(return_value=mock_outer)
             return MagicMock()
 
         mock_jl.seval.side_effect = seval_side_effect
@@ -1810,10 +1810,10 @@ class TestBuildGenCostCurvesDict:
 
         def seval_side_effect(expr):
             if "Dict{Int, Dict{Int, Vector" in expr:
-                return mock_outer
+                return MagicMock(return_value=mock_outer)
             if "Dict{Int, Vector" in expr:
-                return mock_inner
-            if expr == "CostSegment[]":
+                return MagicMock(return_value=mock_inner)
+            if expr == "Vector{CostSegment}":
                 return MagicMock()
             if expr == "push!":
                 return MagicMock()
@@ -1867,10 +1867,10 @@ class TestBuildGenCostCurvesDict:
 
         def seval_side_effect(expr):
             if "Dict{Int, Dict{Int, Vector" in expr:
-                return mock_outer
+                return MagicMock(return_value=mock_outer)
             if "Dict{Int, Vector" in expr:
-                return mock_inner
-            if expr == "CostSegment[]":
+                return MagicMock(return_value=mock_inner)
+            if expr == "Vector{CostSegment}":
                 return MagicMock()
             if expr == "push!":
                 return MagicMock()
@@ -1933,10 +1933,10 @@ class TestBuildGenCostCurvesDict:
 
         def seval_side_effect(expr):
             if "Dict{Int, Dict{Int, Vector" in expr:
-                return mock_outer
+                return MagicMock(return_value=mock_outer)
             if "Dict{Int, Vector" in expr:
-                return mock_inner
-            if expr == "CostSegment[]":
+                return MagicMock(return_value=mock_inner)
+            if expr == "Vector{CostSegment}":
                 return MagicMock()
             if expr == "push!":
                 return MagicMock()
@@ -2002,7 +2002,7 @@ class TestBuildBatCostCurvesDict:
 
         def seval_side_effect(expr):
             if "Dict{Int, Dict{Int" in expr:
-                return mock_outer
+                return MagicMock(return_value=mock_outer)
             return MagicMock()
 
         mock_jl.seval.side_effect = seval_side_effect
@@ -2033,10 +2033,10 @@ class TestBuildBatCostCurvesDict:
 
         def seval_side_effect(expr):
             if "Dict{Int, Dict{Int, Vector" in expr:
-                return mock_outer
+                return MagicMock(return_value=mock_outer)
             if "Dict{Int, Vector" in expr:
-                return mock_inner
-            if expr == "CostSegment[]":
+                return MagicMock(return_value=mock_inner)
+            if expr == "Vector{CostSegment}":
                 return MagicMock()
             if expr == "push!":
                 return MagicMock()
@@ -2089,9 +2089,9 @@ class TestBuildBatCostCurvesDict:
 
         def seval_side_effect(expr):
             if "Dict{Int, Dict{Int, Vector" in expr:
-                return mock_outer
+                return MagicMock(return_value=mock_outer)
             if "Dict{Int, Vector" in expr:
-                return mock_inner
+                return MagicMock(return_value=mock_inner)
             return MagicMock()
 
         mock_jl.seval.side_effect = seval_side_effect
@@ -2129,10 +2129,10 @@ class TestBuildBatCostCurvesDict:
 
         def seval_side_effect(expr):
             if "Dict{Int, Dict{Int, Vector" in expr:
-                return mock_outer
+                return MagicMock(return_value=mock_outer)
             if "Dict{Int, Vector" in expr:
-                return mock_inner
-            if expr == "CostSegment[]":
+                return MagicMock(return_value=mock_inner)
+            if expr == "Vector{CostSegment}":
                 return MagicMock()
             if expr == "push!":
                 return MagicMock()

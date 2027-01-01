@@ -184,7 +184,7 @@ def test_load_shed_is_bounded_by_bus_demand():
     per-bus bound the solver can use it as a virtual generator: "shed" more
     than a bus consumes and export the surplus over the network. That is not
     hypothetical — with criticality-weighted VOLL it is *profitable* to shed
-    at a cheap bus to serve expensive ones, and Japan showed 1 504 MW shed at
+    at a cheap bus to serve expensive ones, and one case showed 1 504 MW shed at
     a 33 MW bus with 66 % of the reported shedding being this artefact.
 
     The DC-OPF path (the default for every UC run) bounded only the buses with
@@ -212,10 +212,10 @@ def test_load_shed_is_bounded_by_bus_demand():
     jl.seval("global _shedcap_model")
     jl._shedcap_model = ps._jl_model
     jl.seval("import JuMP")
+    # The limit holds no variable: it is the upper bound of load_shed
     n_bounds = int(jl.seval(
-        '''length([c for (F, S) in JuMP.list_of_constraint_types(_shedcap_model)
-                    for c in JuMP.all_constraints(_shedcap_model, F, S)
-                    if occursin("max_load_shed", JuMP.name(c))])'''
+        '''count(v -> startswith(JuMP.name(v), "load_shed[") && JuMP.has_upper_bound(v),
+                 JuMP.all_variables(_shedcap_model))'''
     ))
 
     n_buses = len(sysc.buses or []) or num_nodes
@@ -235,7 +235,7 @@ def test_load_shed_never_exceeds_bus_demand():
     per-bus upper bound the solver uses it as a virtual generator: it "sheds"
     more than a bus consumes and exports the surplus over the network. The
     DC-OPF path — the default for every UC run — had no such bound at all and
-    the AC-OPF path allowed twice the node's demand (Japan: 1 504 MW shed at a
+    the AC-OPF path allowed twice the node's demand (1 504 MW shed at a
     33 MW bus, with 66 % of the reported load shedding being this artefact
     rather than real unserved load).
     """

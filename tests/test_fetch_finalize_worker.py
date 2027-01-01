@@ -96,7 +96,7 @@ def test_progress_announces_polygon_clip(qapp):
 
 # ── OSMGridFetcher tile-in-domain filter ────────────────────────────────
 # An archipelago's bounding box is mostly open ocean; querying those empty
-# tiles turned Japan's ~2 h fetch into 12 h of Overpass 500/502 errors. The
+# tiles turned a ~2 h fetch into 12 h of Overpass 500/502 errors. The
 # tiler must skip tiles that don't intersect the domain polygon.
 
 def test_osm_tiling_skips_ocean_tiles(qapp):

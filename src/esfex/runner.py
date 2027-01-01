@@ -10,6 +10,7 @@ Manages the complete simulation workflow including:
 """
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import gc
 import hashlib
@@ -47,8 +48,10 @@ from esfex.bridge.adapters import (
 )
 from esfex.bridge.converters import (
     OPERATING_BUDGET_COSTS,
+    StaticConversions,
     battery_availability_key,
     battery_technology_availability_key,
+    share_in_service,
     transformer_bus_pairs,
 )
 from esfex.models.financial_analysis import annuity_factor, attr_builds, within_life
@@ -63,7 +66,7 @@ from esfex.io import ac_verification
 from esfex.io.checkpoint import PHASE_COMPLETE, PHASE_DISPATCH, PHASE_MASTER, ResumeError
 from esfex.io.demand import _read_tabular, read_hourly_table, sector_shares
 from esfex.utils import aggregate_demand_to_resolution
-from esfex.utils.per_unit import derived_reactance_pu, line_reactance_pu, system_s_base
+from esfex.utils.per_unit import derived_reactance_pu, system_s_base
 from esfex.utils.profiles import columnwise, uniform_column, uniform_profile, with_nodes
 from esfex.utils.temporal import (
     DEFAULT_RUN_YEARS,
@@ -83,40 +86,6 @@ if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 console = Console(force_terminal=True)
-
-
-def _node_link_impedances(lines, buses, dc_config, s_base_mva,
-                          transformers=()) -> dict[tuple[int, int], tuple[float, float]]:
-    """Equivalent series (R, X) in p.u. of the bus-level lines between each node pair.
-
-    The master problem joins nodes with one synthetic link per pair; this gives
-    that link the impedance of the lines it stands for. Parallel lines share a
-    flow F in proportion to 1/X: the equivalent reactance is 1 / Σ 1/X_k, and
-    the loss F² Σ R_k s_k² with s_k = (1/X_k)/Σ 1/X gives the equivalent R.
-    R and X are those of each whole line (all its circuits), as in the
-    dispatch network. A transformer whose ends sit in two nodes joins them
-    too, with the R and X the bridge gives it (convert_transformer_data).
-    """
-    by_pair: dict[tuple[int, int], list[tuple[float, float]]] = {}
-    for line in lines:
-        a, b = _node_pair(line, buses)
-        if a == b:
-            continue
-        x = line_reactance_pu(line, line.length_km, dc_config, s_base_mva)
-        by_pair.setdefault((a, b), []).append((line.resistance_pu or 0.0, x))
-    for tr in transformers:
-        a, b = _node_pair(tr, buses)
-        if a == b:
-            continue
-        z = float(tr.impedance_pu)
-        r = tr.resistance_pu if tr.resistance_pu is not None else tr.losses_fraction * z
-        x = math.sqrt(max(z * z - r * r, 1e-12))
-        by_pair.setdefault((a, b), []).append((r, x))
-    result = {}
-    for pair, rx in by_pair.items():
-        total_b = sum(1.0 / x for _, x in rx)
-        result[pair] = (sum(r * ((1.0 / x) / total_b) ** 2 for r, x in rx), 1.0 / total_b)
-    return result
 
 
 def _reservoir_investment_key(key: str) -> Optional[tuple[int, int]]:
@@ -141,20 +110,6 @@ def _converter_investment_key(key: str) -> tuple[Optional[str], int]:
     if kind not in ("acdc", "freq") or not idx.isdigit():
         return None, -1
     return kind, int(idx)
-
-
-def _dc_link_resistances(lines, buses) -> dict[tuple[int, int], float]:
-    """Equivalent resistance (p.u.) of the DC lines between each node pair.
-
-    Their flows are free, so parallel lines share a flow in the way that
-    loses least, in proportion to 1/R: the equivalent is 1 / Σ 1/R_k, and 0
-    when one of them has no resistance.
-    """
-    by_pair: dict[tuple[int, int], list[float]] = {}
-    for line in lines:
-        by_pair.setdefault(_node_pair(line, buses), []).append(line.resistance_pu or 0.0)
-    return {pair: 1.0 / sum(1.0 / r for r in rs) if min(rs) > 0 else 0.0
-            for pair, rs in by_pair.items()}
 
 
 def _branch_nodes(line, buses) -> tuple[int, int]:
@@ -209,40 +164,6 @@ def _link_investment(links, offsets: dict[str, int]) -> dict[tuple[int, int], tu
     return out
 
 
-def _link_flow_costs(links, offsets: dict[str, int]) -> dict[tuple[int, int], dict]:
-    """Flow cost of the master's node links that stand for inter-system links.
-
-    An electrical inter-system link costs ``distance_km × cost_per_mw_km``
-    per MWh it carries. The master joins each pair of merged nodes
-    ``(i, j)``, ``i < j``, with one link: it gets the links' mean length and
-    a cost per MW·km that gives their mean cost per MWh (weighted by their
-    existing capacity), as ``{"length_km": …, "cost_per_mw_km": …}``.
-    """
-    def _at(seq, idx):
-        return float(seq[idx]) if idx < len(seq) and seq[idx] is not None else 0.0
-
-    acc: dict[tuple[int, int], list[float]] = {}
-    for link in links:
-        if len(link.systems) < 2:
-            continue
-        sa, sb = link.systems[0], link.systems[1]
-        if sa not in offsets or sb not in offsets:
-            continue
-        for idx, (na, nb) in enumerate(link.connections):
-            ga, gb = offsets[sa] + na, offsets[sb] + nb
-            dist, cost = _at(link.distance_km, idx), _at(link.cost_per_mw_km, idx)
-            w = max(_at(link.existing_capacity_mw, idx), 1e-6)
-            a = acc.setdefault((min(ga, gb), max(ga, gb)), [0.0, 0.0, 0.0])
-            a[0] += w
-            a[1] += w * dist
-            a[2] += w * dist * cost
-    out: dict[tuple[int, int], dict] = {}
-    for pair, (w, wd, wdc) in acc.items():
-        if wd > 0 and wdc > 0:
-            out[pair] = {"length_km": wd / w, "cost_per_mw_km": wdc / wd}
-    return out
-
-
 # System settings copied to a merged run from its first system: those that no
 # model reads (the frequency analysis takes them from each system's own
 # config, so a 50 Hz + 60 Hz merge keeps both), and those that change results
@@ -250,6 +171,7 @@ _FREQUENCY_SCALARS = (
     "frequency_nominal", "frequency_nadir_limit", "rocof_limit", "load_damping")
 _BASE_SCALARS = (
     "reserve_margin", "reserve_static_default_ratio",
+    "operating_reserve", "planning_reserve",
     "dynamic_reserve_contribution", "soc_end_tolerance",
     "min_cycling_ratio", "min_cycling_period_days",
     "demand_shift_cost_rate",
@@ -277,6 +199,25 @@ def _warn_shared_settings(names: list[str], systems: list) -> None:
     if kept:
         logger.warning("The systems are solved together with one value of these settings, "
                        "which they set differently: " + ", ".join(kept))
+
+
+def _warn_adequacy_off(systems: dict, master_cfg) -> None:
+    """Say which settings the plan does not read because the capacity adequacy
+    rule is off (``planning_reserve``, the default): the firm hours of the
+    batteries, and a ``reserve_margin`` written in a configuration that says
+    nothing about the rule."""
+    for name, s in systems.items():
+        if s.planning_reserve:
+            continue
+        unread = []
+        if "reserve_margin" in s.model_fields_set and "planning_reserve" not in s.model_fields_set:
+            unread.append("reserve_margin")
+        if getattr(master_cfg, "storage_firm_hours", None):
+            unread.append("master_problem.storage_firm_hours")
+        if unread:
+            logger.warning(f"{name}: the plan does not read {', '.join(unread)}: only the capacity "
+                           "adequacy rule does, and it is off (planning_reserve: true requires "
+                           "it)")
 
 
 def _check_fuel_link_units(links, systems: dict) -> None:
@@ -1068,27 +1009,69 @@ YEAR_TOTALS = frozenset({"investments", "retirements", "cost_breakdown",
 
 
 
-def re_target_trajectory(initial: float, target: float, num_years: int,
+def re_target_positions(target: float, by_year: Optional[dict[int, float]],
+                        years: list[int]) -> dict[int, float]:
+    """The renewable shares a system's configuration asks for, by the
+    position of their year in the plan (1 = the first of *years*): those of
+    ``target_re_penetration_by_year`` or, without any,
+    ``target_re_penetration`` in the last year. A year before the plan is
+    left out. One after it keeps its position, past the plan's length: a
+    myopic path heads for it, and no year of the plan is asked for it."""
+    if by_year:
+        return {int(year) - years[0] + 1: float(share)
+                for year, share in sorted(by_year.items()) if int(year) >= years[0]}
+    return {len(years): float(target)} if target > 0 else {}
+
+
+def _re_floor(initial: float, min_inc: float, y: int, highest: float) -> float:
+    """The share the minimum increment asks of year *y* (1-based), RE-3a
+    (the Julia ``re_increment_floor``): *min_inc* a year from *initial*, up
+    to the *highest* target of the system or, without one (0), to 100 %; 0
+    without a minimum increment."""
+    if min_inc <= 0:
+        return 0.0
+    return min(min(max(initial, 0.0), 1.0) + y * min_inc, highest if highest > 0 else 1.0)
+
+
+def re_declared_targets(initial: float, targets: dict[int, float], num_years: int,
+                        min_inc: float, max_inc: float) -> list[float]:
+    """Yearly RE targets of a perfect-foresight plan (RE-1): each share of
+    *targets* (``re_target_positions``) in its own year and nothing in the
+    others, whose shares the plan chooses knowing the targets ahead. A
+    target is never above what *max_inc* a year from *initial* reaches, and
+    with a minimum increment every year asks at least its floor (RE-3a),
+    which stops at the highest target. The Julia ``calculate_target_ratios``
+    gives the same for a target in the
+    last year."""
+    highest = max(targets.values(), default=0.0)
+    return [max(_re_floor(initial, min_inc, y, highest),
+                min(targets.get(y, 0.0), initial + y * max_inc, 1.0))
+            for y in range(1, num_years + 1)]
+
+
+def re_target_trajectory(initial: float, targets: dict[int, float], num_years: int,
                          min_inc: float, max_inc: float) -> list[float]:
-    """Yearly RE targets of the planning horizon (RE-1, as the Julia
-    ``calculate_target_ratios``): a linear path from ``initial``, the share
+    """Yearly RE targets of a myopic plan (RE-1m), whose one-year masters do
+    not see the targets ahead: straight lines from *initial*, the share
     before the first year's builds (year 0, as RE-3's floor and growth cap
-    count it), to ``target`` in the last year, each yearly step clamped to
-    ``[min_inc, max_inc]``, never above 1 (100 %). Without a target and
-    without a minimum increment nothing is asked of the share: all 0."""
-    if target <= 0 and min_inc <= 0:
-        return [0.0] * num_years
+    count it), through each share of *targets* (``re_target_positions``) in
+    its year, each yearly step clamped to ``[min_inc, max_inc]``, never
+    above the highest target. After the last target only the floor of a
+    minimum increment is left (RE-3a), or nothing."""
     path: list[float] = []
-    prev = initial
+    highest = max(targets.values(), default=0.0)
+    prev = initial          # the target of the year before
+    start, share = 0, initial   # where the present line starts
     for y in range(1, num_years + 1):
-        tau = initial + y / num_years * (target - initial)
-        step = tau - prev
-        if step < min_inc:
-            tau = prev + min_inc
-        elif step > max_inc:
-            tau = prev + max_inc
-        prev = min(tau, 1.0)
+        ahead = min((k for k in targets if k >= y), default=None)
+        if ahead is None:
+            path.append(_re_floor(initial, min_inc, y, highest))
+            continue
+        tau = share + (y - start) / (ahead - start) * (targets[ahead] - share)
+        prev = min(prev + min(max(tau - prev, min_inc), max(max_inc, min_inc)), highest)
         path.append(prev)
+        if y == ahead:
+            start, share = y, targets[y]
     return path
 
 
@@ -1126,7 +1109,8 @@ def _demand_weighted_mean(values: list[float], node_sets: list[list[int]],
 def dispatch_re_targets(years_range: list[int],
                         re_paths: list[list[float]]) -> dict[int, Any]:
     """Each year's RE target for the dispatch: the target its master had
-    (RE-1, ``re_target_trajectory``). With one path, its value; with a path
+    (``re_declared_targets``, or ``re_target_trajectory`` in a myopic run;
+    0 in a year without a target). With one path, its value; with a path
     per system (a merged multi-system run), the list of the systems' values
     in their order: the dispatch has a target row per system, like the
     master. Never the share the master's plan reached on its own days: that
@@ -1143,7 +1127,9 @@ def re_share(renewable_generation: float, total_generation: float) -> float:
     generation), energy-weighted over whatever the two sums cover (a window,
     a year, several years). Renewable means a unit of type "Renewable"
     (Julia ``is_renewable_unit``); battery discharge is neither. 100 % means
-    no fossil generation."""
+    no fossil generation. The share of one system of several counts its net
+    imports with its generation (Julia ``system_net_imports``); over all of
+    them they add up to zero."""
     total = float(total_generation)
     return float(renewable_generation) / total if total > 0 else 0.0
 
@@ -1173,19 +1159,6 @@ def log_line_losses(what: str, fit: Optional[dict]) -> None:
     level = logging.INFO if fit["excess"] > _LINE_LOSS_EXCESS_INFO else logging.DEBUG
     logger.log(level, f"{what} line losses: {fit['excess']:+.2%} against those of the "
                       f"flows ({fit['solves']} solves of {fit['windows']} models)")
-
-
-def myopic_re_anchor(initial: float, min_inc: float, y_idx: int) -> float:
-    """Year-0 anchor of the RE minimum-increment floor (RE-3) in myopic
-    year *y_idx* (0-based): where the perfect-foresight chain stands the
-    year before, the initial share plus *y_idx* minimum steps, at most 1
-    (the Julia ``re_increment_floor``). The share reached in earlier years
-    does not move it, so each one-year master gets the floor perfect
-    foresight places on that year. (The maximum increment is measured from
-    the renewable share of demand the previous year achieved:
-    ``re_share_anchor``.)"""
-    start = min(max(float(initial), 0.0), 1.0)
-    return min(start + y_idx * max(float(min_inc), 0.0), 1.0)
 
 
 # Economic lifetime of a build without a positive one (the Julia
@@ -1339,50 +1312,18 @@ def _growing_interfaces(system):
             interface.reverse_limit_mw += new - old
 
 
-def node_link_interfaces(interfaces, lines, transformers, buses, links) -> list:
-    """The interfaces of a bus-level network on *links*, the master's network
-    of one line per pair of nodes and current type.
-
-    A link carries the flow of every branch of its pair. The capacity of
-    those the interface does not name, and of those it names inside a node,
-    is room beyond its limits, so the master allows whatever the dispatch
-    can do.
-    """
-    def pair(br):
-        return (*_node_pair(br, buses), getattr(br, "current_type", "AC"))
-
-    def capacity(br):
-        return float(getattr(br, "rated_power_mva", None) or getattr(br, "capacity_mw", None) or 0)
-
-    link_of = {(ln.from_node, ln.to_node, ln.current_type): ln.line_id for ln in links}
-    of_pair: dict[tuple, float] = {}
-    for br in [*lines, *transformers]:
-        of_pair[pair(br)] = of_pair.get(pair(br), 0.0) + capacity(br)
-    by_id = ({ln.line_id: ln for ln in lines}, {tr.name: tr for tr in transformers})
-    out = []
-    for interface in interfaces:
-        inside = 0.0                             # named, but on no link
-        named_mw: dict[tuple, float] = {}
-        signs: dict[tuple, int] = {}
-        for named, branches in zip((interface.lines, interface.transformers), by_id):
-            for name, sign in named.items():
-                br = branches[name]
-                a, b = _branch_nodes(br, buses)
-                if pair(br) not in link_of:
-                    inside += capacity(br)
-                    continue
-                named_mw[pair(br)] = named_mw.get(pair(br), 0.0) + capacity(br)
-                sign = sign if a < b else -sign
-                if signs.setdefault(pair(br), sign) != sign:
-                    raise ValueError(
-                        f"transmission interface {interface.name!r}: its branches between "
-                        f"nodes {a} and {b} count in opposite directions")
-        if signs:
-            room = inside + sum(of_pair[key] - mw for key, mw in named_mw.items())
-            out.append(interface.model_copy(update=dict(
-                lines={link_of[key]: sign for key, sign in signs.items()}, transformers={},
-                limit_mw=interface.limit_mw + room, reverse_limit_mw=interface.reverse_mw + room)))
-    return out
+def plan_network(system):
+    """*system* (the merged system of the dispatch) as the master plans on
+    it: the same buses, lines, transformers and converters, each a copy, since
+    a run adds the master's builds to the dispatch's (_apply_master_builds)
+    and every master starts from the network of the first year. The units and
+    the other settings are shared."""
+    network = ("transmission_lines_geo", "transformers", "acdc_converters", "freq_converters",
+               "transmission_interfaces")
+    return system.model_copy(update={
+        "nodes": system.nodes.model_copy(),
+        **{name: [item.model_copy() for item in getattr(system, name) or []]
+           for name in network}})
 
 
 def _add_build(branches: list, attr: str, mw: float) -> None:
@@ -1396,11 +1337,10 @@ def _add_build(branches: list, attr: str, mw: float) -> None:
         setattr(br, attr, value + (mw * value / total if total > 0 else mw / len(branches)))
 
 
-def transformers_by_pair(system, by_node: bool = False) -> dict[tuple[int, int], list]:
+def transformers_by_pair(system) -> dict[tuple[int, int], list]:
     """Transformers of *system* per pair of buses ``(i, j)``, ``i < j``, with
-    the ends the models give them (``transformer_bus_pairs``); per pair of
-    nodes with *by_node*. One with both ends on the same bus (or node) joins
-    nothing and is left out."""
+    the ends the models give them (``transformer_bus_pairs``). One with both
+    ends on the same bus joins nothing and is left out."""
     transformers = getattr(system, "transformers", None) or []
     if not transformers:
         return {}
@@ -1409,20 +1349,15 @@ def transformers_by_pair(system, by_node: bool = False) -> dict[tuple[int, int],
         transformers, getattr(system, "transmission_lines_geo", None), buses,
         int(getattr(system, "num_nodes", 0) or 0))
 
-    def place(idx: int) -> int:
-        return buses[idx].parent_node if by_node and idx < len(buses) else idx
-
     pairs: dict[tuple[int, int], list] = {}
     for trafo, (a, b) in zip(transformers, ends):
-        a, b = place(a), place(b)
         if a != b:
             pairs.setdefault((min(a, b), max(a, b)), []).append(trafo)
     return pairs
 
 
 def add_corridor_builds(system, corridors: dict[tuple[int, int], float]) -> None:
-    """Add the MW built on each corridor ``(i, j)`` (the master's buses,
-    which are *system*'s buses, or its nodes when it has none) to *system*
+    """Add the MW built on each corridor ``(i, j)``, a pair of buses, to *system*
     as existing capacity: to the node adjacency matrix, and to the lines
     joining the two buses, in proportion to their capacity (equally when
     they have none), as the dispatch receives the master's builds. On a
@@ -1712,9 +1647,9 @@ class Orchestrator:
         self._system_names: list[str] = list(config.meta_network.systems)
         merged_master, merged_operational, offsets = self._merge_systems(config)
         self._system_node_offsets = offsets
-        # Master problem: node-level network (adjacency matrix, no DC-OPF)
+        # Master problem: the same network, its own copy (plan_network)
         self.master_system = merged_master
-        # Operational dispatch: full bus-level network for DC-OPF
+        # Operational dispatch
         self.primary_system = merged_operational
         self.system_name = "_".join(self._system_names)
 
@@ -1841,11 +1776,12 @@ class Orchestrator:
         Returns
         -------
         merged_master : SystemConfig
-            Node-level unified system for the master investment problem
-            (synthetic node-level ``master_lines`` with from_bus/to_bus).
+            The unified system as the master investment problem plans on it:
+            the network of ``merged_operational``, its own copy
+            (:func:`plan_network`).
         merged_operational : SystemConfig
-            Bus-level unified system for the operational subproblems
-            (full electrical bus network + propagated ``gui_layout``).
+            Unified system for the operational subproblems (buses, lines,
+            transformers, converters + propagated ``gui_layout``).
         node_offsets : dict[str, int]
             ``{system_name: first_global_node_index}``.
         """
@@ -1860,21 +1796,16 @@ class Orchestrator:
         systems = [config.systems[n] for n in sys_names]
 
         # Shortcut: single SINGLE-NODE system → no merging needed.
-        # A multi-node single system still needs the merge pipeline so it
-        # gets synthetic node-level master_lines (with from_bus/to_bus),
-        # the bus-level merged_operational network, gui_layout
-        # propagation and per-bus rated_power expansion.  Without this a
-        # multi-node single-system master has no inter-node transmission
-        # and existing generation capacity is not honoured (it sheds
-        # everything).  Single-node systems (e.g. island grids) have no
-        # inter-node transmission anyway, so the bare shortcut is safe.
+        # A multi-node single system still needs the merge pipeline: lines
+        # from its nodes_connections when it gives none, gui_layout
+        # propagation and the ``{system}__{key}`` names.
         if len(systems) == 1:
             _s0 = systems[0]
             _nn0 = _s0.nodes.num_nodes or int(
                 math.sqrt(len(_s0.nodes.nodes_connections))
             )
             if _nn0 <= 1:
-                return _s0, _s0, {sys_names[0]: 0}
+                return plan_network(_s0), _s0, {sys_names[0]: 0}
 
         # --- 1. Compute node offsets ------------------------------------
         node_counts = []
@@ -1996,7 +1927,7 @@ class Orchestrator:
             return [int(v) for v in _pad(arr, sys_idx, default)]
 
         # Each subsystem was built independently by the Grid Builder, so their
-        # bus_id namespaces overlap (e.g. Hokkaido and Tohoku both have
+        # bus_id namespaces overlap (e.g. two of them both have
         # 'bus_2190'). Merging them into one SystemConfig requires globally
         # unique bus_ids, so namespace each subsystem's bus_id by its system
         # name. Applied only for a genuine multi-system merge so single-system
@@ -2038,6 +1969,9 @@ class Orchestrator:
                         for k, v in bipn.items()
                     }
                 d["name"] = f"{sname}/{gen.name}"
+                # The reservoir it discharges into goes by its new name too
+                if gen.cascade_downstream:
+                    d["cascade_downstream"] = f"{sname}/{gen.cascade_downstream}"
                 # Each system has its own life-extension switch
                 if gen.life_extension is None:
                     d["life_extension"] = sys.life_extension
@@ -2262,10 +2196,9 @@ class Orchestrator:
         for sys in systems:
             merged_electric_demand.update(sys.electric_demand or {})
 
-        # --- 9b. Merge bus-level network for operational dispatch ----------
-        # The master problem uses node-level only (adjacency matrix from
-        # section 2).  The operational phase uses the full bus-level network
-        # (buses, transmission_lines_geo, transformers) for DC-OPF.
+        # --- 9b. Merge the electrical network ------------------------------
+        # The buses, transmission_lines_geo and transformers of every
+        # system, for the DC-OPF of the dispatch and of the master's days.
         from esfex.config.schema import (
             TransmissionLineGeo, TransformerConfig, BusConfig,
         )
@@ -2313,7 +2246,7 @@ class Orchestrator:
         # PowerSystemAdapter._build_transmission_lines silently skips lines
         # whose from_bus/to_bus are None (see adapters.py: "if from_bus is
         # not None and to_bus is not None"). Without explicit bus indices
-        # the DC OPF never sees the inter-system edge and Cuba ↔ Isla
+        # the DC OPF never sees the inter-system edge and the
         # cross-system flow is silently zero.
         first_bus_of_node: dict[int, int] = {}
         for bus_idx, bus in enumerate(merged_buses):
@@ -2625,13 +2558,13 @@ class Orchestrator:
             "bat_tech_power_investment": (1, "battery_technologies"),
             "bat_tech_capacity_investment": (1, "battery_technologies"),
         }
-        _cc_node_axes = {
-            "curtailment": {0}, "tech_investment": {2},
+        _cc_node_axes = {"curtailment": {0}}
+        _cc_bus_axes = {
+            "load_shed": {0}, "power_flow": {0, 1}, "tech_investment": {2},
             "bat_tech_power_investment": {2},
             "bat_tech_capacity_investment": {2},
             "transfer_investment": {1, 2},
         }
-        _cc_bus_axes = {"load_shed": {0}, "power_flow": {0, 1}}
 
         def _remap_term(term, sname: str, sys: SystemConfig):
             name_pos, equipment = _cc_name_axes.get(term.variable, (None, None))
@@ -2711,9 +2644,7 @@ class Orchestrator:
                 }))
 
         # --- 10. Build merged SystemConfigs --------------------------------
-        # Common kwargs shared by both master (node-level) and operational
-        # (bus-level) versions of the merged config.
-        common_kwargs = dict(
+        merged_operational = SystemConfig(
             name="_".join(sys_names),
             demand_path=None,
             demand_scale=1.0,
@@ -2721,9 +2652,11 @@ class Orchestrator:
             life_extension=any(s.life_extension for s in systems),
             sim_rooftop=any(s.sim_rooftop for s in systems),
             # Each system keeps its own RE target and increments
-            # (_system_re_policy, passed in its SystemNodeRange); these merged
-            # values set no system's target
+            # (_system_re_policy, _re_target_paths); these merged
+            # values set no system's target, except for a run of one system
             target_re_penetration=min(s.target_re_penetration for s in systems),
+            target_re_penetration_by_year=(
+                dict(systems[0].target_re_penetration_by_year) if len(systems) == 1 else {}),
             min_annual_increment=min(s.min_annual_increment for s in systems),
             max_annual_increment=max(s.max_annual_increment for s in systems),
             max_annual_investment=_merged_investment_budget(systems),
@@ -2763,94 +2696,6 @@ class Orchestrator:
             outage_schedule=merged_outages,
             development_zones=merged_zones,
             **base_scalars,
-        )
-
-        # Master problem config: node-level network from adjacency matrix.
-        # Generate synthetic transmission lines so the master problem DC-OPF
-        # can transfer power between nodes (without this, each node is isolated
-        # and load shedding dominates the objective).
-        # Each link carries the equivalent impedance of the bus-level lines it
-        # stands for, so the master's flow split and losses (loss_model)
-        # follow the network the dispatch sees. The DC lines of a pair are a
-        # link apart: no voltage law ties their flow.
-        # A pair of 0 MW whose lines the master may build (a candidate) has
-        # its link too, with 0 MW.
-        master_lines: list[TransmissionLineGeo] = []
-        ac_lines = [ln for ln in merged_lines_geo if ln.current_type != "DC"]
-        dc_lines = [ln for ln in merged_lines_geo if ln.current_type == "DC"]
-        link_z = _node_link_impedances(ac_lines, merged_buses, base.dc_power_flow,
-                                       system_s_base(base), merged_transformers)
-        dc_r = _dc_link_resistances(dc_lines, merged_buses)
-        pair_mw: dict[tuple[int, int], dict[str, float]] = {}
-        for ln in merged_lines_geo:
-            mw = pair_mw.setdefault(_node_pair(ln, merged_buses), {})
-            mw[ln.current_type] = mw.get(ln.current_type, 0.0) + (ln.capacity_mw or 0.0)
-        for tr in merged_transformers:
-            mw = pair_mw.setdefault(_node_pair(tr, merged_buses), {})
-            mw["AC"] = mw.get("AC", 0.0) + tr.rated_power_mva
-        link_flow_cost = _link_flow_costs(electrical_links, offsets)
-        for i in range(total_nodes):
-            for j in range(i + 1, total_nodes):
-                cap = merged_adj[i * total_nodes + j]
-                mw = pair_mw.get((i, j), {})
-                if cap <= 0:
-                    room = (corridor_invest[(i, j)][1] if (i, j) in corridor_invest
-                            else max(trans_inv_max[i], trans_inv_max[j]))
-                    if not mw or sum(mw.values()) > 0 or room <= 0:
-                        continue
-                # The pair's MW between its AC and its DC lines, as the
-                # dispatch has them; without lines it is an AC connection
-                total = sum(mw.values())
-                shares = ({kind: v / total for kind, v in mw.items() if v > 0} if total > 0
-                          else {"DC": 1.0} if set(mw) == {"DC"} else {"AC": 1.0})
-                for kind in sorted(shares):
-                    r, x = ((dc_r.get((i, j)), None) if kind == "DC"
-                            else link_z.get((i, j), (None, None)))
-                    # Master uses one bus per node (num_buses == num_nodes),
-                    # so from_bus = from_node and to_bus = to_node.
-                    # Without these, convert_transmission_line_data drops
-                    # the synthetic node-link → master sees disconnected
-                    # nodes and invests as if each were an autonomous island.
-                    master_lines.append(TransmissionLineGeo(
-                        line_id=(f"node_link_{i}_{j}" if kind == "AC" or len(shares) == 1
-                                 else f"node_link_dc_{i}_{j}"),
-                        from_node=i,
-                        to_node=j,
-                        from_bus=i,
-                        to_bus=j,
-                        capacity_mw=cap * shares[kind],
-                        resistance_pu=r,
-                        reactance_pu=x,
-                        current_type=kind,
-                        # Inter-system link: its flow cost per MWh
-                        **link_flow_cost.get((i, j), {}),
-                    ))
-
-        # The master has one bus per node: a converter joins the nodes of its
-        # buses (its nodes when it names no bus), not the dispatch-network
-        # buses. One with both ends in one node joins nothing there and the
-        # master adapter leaves it out (master_converter_index).
-        def _node_of(bus, node):
-            return (merged_buses[bus].parent_node
-                    if bus is not None and bus < len(merged_buses) else node)
-
-        def _node_ends(convs):
-            return [c.model_copy(update={"from_node": _node_of(c.from_bus, c.from_node),
-                                         "to_node": _node_of(c.to_bus, c.to_node),
-                                         "from_bus": None, "to_bus": None}) for c in convs]
-
-        merged_master = SystemConfig(**{**common_kwargs,
-            "acdc_converters": _node_ends(merged_acdc),
-            "freq_converters": _node_ends(merged_freq)},
-            transmission_lines_geo=master_lines,
-            transmission_interfaces=node_link_interfaces(
-                merged_interfaces, merged_lines_geo, merged_transformers, merged_buses,
-                master_lines),
-        )
-
-        # Operational config: full bus-level network for DC-OPF
-        merged_operational = SystemConfig(
-            **common_kwargs,
             buses=merged_buses,
             transmission_lines_geo=merged_lines_geo,
             transformers=merged_transformers,
@@ -2862,19 +2707,17 @@ class Orchestrator:
         # Studio technology catalog: the fuel-cost fallback of the derived
         # metrics reads it. Same alias workaround (``_technologies``).
         if merged_gui_techs:
-            merged_master.gui_technologies = merged_gui_techs
             merged_operational.gui_technologies = merged_gui_techs
 
         logger.info(
             f"Merged system: {total_nodes} nodes, "
             f"{len(merged_gens)} generators, {len(merged_bats)} batteries, "
             f"{len(merged_techs)} technologies, {len(merged_bat_techs)} battery technologies, "
-            f"master network: {len(master_lines)} node-links, "
-            f"operational network: {len(merged_buses)} buses, "
+            f"network: {len(merged_buses)} buses, "
             f"{len(merged_lines_geo)} lines, {len(merged_transformers)} transformers"
         )
 
-        return merged_master, merged_operational, offsets
+        return plan_network(merged_operational), merged_operational, offsets
 
     def run(
         self,
@@ -3226,24 +3069,7 @@ class Orchestrator:
             expanded_sys, self._zone_mappings = expand_config_with_zones(
                 self.primary_system,
             )
-            if self.master_system is self.primary_system:
-                self.master_system = expanded_sys
-            else:
-                # The master network is node-level (one bus per node), so a
-                # zone's target bus becomes that bus's node there. Zones get
-                # the same virtual node indices in both networks.
-                op_buses = self.primary_system.buses or []
-                master_zones = [
-                    z.model_copy(update={"target_bus": (
-                        op_buses[z.target_bus].parent_node
-                        if z.target_bus is not None and z.target_bus < len(op_buses)
-                        else None)})
-                    for z in self.primary_system.development_zones
-                ]
-                self.master_system, _ = expand_config_with_zones(
-                    self.master_system.model_copy(
-                        update={"development_zones": master_zones}),
-                )
+            self.master_system = plan_network(expanded_sys)
             self.primary_system = expanded_sys
 
             num_zone_nodes = len(self._zone_mappings)
@@ -3369,6 +3195,7 @@ class Orchestrator:
                 config=self.config,
             )
         elif self.config.simulation_mode == "development":
+            _warn_adequacy_off(self.config.systems, self.config.master_problem)
             logger.info("Step 1: Solving Master Investment Problem for ALL years")
             self._pm.call_hook("pre_master_problem", config=self.config, years=years_range)
 
@@ -3774,9 +3601,10 @@ class Orchestrator:
         if self.config.simulation_mode != "development":
             return  # no RE target without a master
         system = self.primary_system
-        targets = ([self._system_re_policy(n)[0] for n in self._system_node_offsets]
-                   if len(self._system_node_offsets) > 1
-                   else [system.target_re_penetration or 0.0])
+        targets = [max(s.target_re_penetration_by_year.values(),
+                       default=s.target_re_penetration or 0.0)
+                   for s in ([self.config.systems[n] for n in self._system_node_offsets]
+                             if len(self._system_node_offsets) > 1 else [system])]
         if max(targets) <= 0:
             return
         prices = ([s.penalties.fre_penetration_loss for s in system.merged_systems]
@@ -3993,14 +3821,16 @@ class Orchestrator:
                     raw = read_hourly_table(fp)
                 else:
                     # Multiple per-node files — load and hstack
-                    node_arrays = []
                     for ni, fp in enumerate(file_list):
                         if not fp.exists():
                             raise FileNotFoundError(
                                 f"Per-node demand file missing for '{sname}' node {ni}: {fp}"
                             )
-                        arr = read_hourly_table(fp)
-                        node_arrays.append(arr[:, :1])  # take first column only
+                    # Several at once: pandas parses a file without holding
+                    # Python's lock
+                    with ThreadPoolExecutor(max_workers=8) as pool:
+                        node_arrays = [arr[:, :1]  # take first column only
+                                       for arr in pool.map(read_hourly_table, file_list)]
                     min_h = min(a.shape[0] for a in node_arrays)
                     raw = np.hstack([a[:min_h] for a in node_arrays])
 
@@ -4554,11 +4384,14 @@ class Orchestrator:
         around a shorter profile), and 1.0 in every hour for a unit without a
         profile (the dispatch runs such a unit at full capacity), × its
         scheduled outages in that year (``outage_schedule``, as the dispatch
-        folds them in).
+        folds them in). A unit with a reservoir has no more energy than its
+        water gives (:meth:`_reservoir_energy`): above it, its power is
+        lower by the same factor in every step.
         """
         from esfex.bridge.converters import unit_outage_factors
         cache = getattr(self, '_availability_cache', None) or {}
         sched = getattr(self.primary_system, "outage_schedule", None) or []
+        water = self._reservoir_energy(hours, num_nodes, year_idx)
         re_available = np.zeros((hours, num_nodes))
         for avail_key, rated in units:
             rated = np.asarray(rated, dtype=float)[:num_nodes]
@@ -4584,15 +4417,64 @@ class Orchestrator:
                 for key in ((1, 0), (1, n + 1)):
                     if key in outages:
                         a = a * outages[key][:len(a)]
-                re_available[:, n] += rated[n] * a
+                power = rated[n] * a
+                energy = water.get((avail_key, n))
+                if energy is not None and power.sum() > energy:
+                    power = power * (energy / power.sum())
+                re_available[:, n] += power
         return re_available
+
+    def _reservoir_energy(self, hours: int, num_nodes: int,
+                          year_idx: int = 0) -> dict[tuple[str, int], float]:
+        """Energy (MWh) the water of the year gives each reservoir,
+        ``{(generator key, node): MWh}``: its inflow, and all the water of the
+        reservoirs that discharge into it (``cascade_downstream``, at its
+        first node with a reservoir), × its turbine efficiency. No inflow
+        file is no inflow, as in the model. A year ends at the level it
+        starts with, so the stored water adds nothing; evaporation is left
+        out."""
+        cache = getattr(self, "_inflow_cache", None) or {}
+        reservoirs = {
+            key: [n for n, c in enumerate(gen.reservoir_capacity[:num_nodes]) if c > 0]
+            for key, gen in self.primary_system.generators.items()
+            if any(c > 0 for c in (gen.reservoir_capacity or []))}
+        if not reservoirs:
+            return {}
+        gens = self.primary_system.generators
+        inflow = {}
+        for key, nodes in reservoirs.items():
+            profile = cache.get(key)
+            block = (np.zeros((hours, 1)) if profile is None or len(profile) == 0
+                     else _profile_year_block(np.asarray(profile, dtype=float), year_idx, hours))
+            if block.ndim == 1:
+                block = block[:, None]
+            inflow[key] = {n: float(block[:, n].sum()) if n < block.shape[1] else 0.0
+                           for n in nodes}
+
+        def water(key: str, node: int, below: frozenset = frozenset()) -> float:
+            total = inflow[key][node]
+            if node != reservoirs[key][0]:
+                return total
+            for up, nodes in reservoirs.items():
+                if up in below or up == key or gens[up].cascade_downstream != gens[key].name:
+                    continue
+                total += sum(water(up, n, below | {key}) for n in nodes)
+            return total
+
+        def efficiency(key: str, node: int) -> float:
+            values = gens[key].reservoir_turbine_efficiency or []
+            return float(values[node]) if node < len(values) else 0.9
+
+        return {(key, n): water(key, n) * efficiency(key, n)
+                for key, nodes in reservoirs.items() for n in nodes}
 
     def _existing_renewables(self, num_nodes: int):
         """``(key, MW per node)`` of the configured renewable generators as
         the first year has them in service (:func:`existing_power_in_service`):
         nothing where a unit enters service later or is past its
         ``life_time``, and otherwise its power shrunk by its age, as the
-        dispatch and the master's days count an existing unit. A unit past
+        dispatch and the master's days count an existing unit, × its share in
+        service despite the hazards (``risk_coefficient``). A unit past
         its lifetime that the master may keep (life extension) is a decision
         of the master and does not count, as in the master's own count of the
         existing renewables (``existing_vre_available``)."""
@@ -4601,10 +4483,12 @@ class Orchestrator:
             # development zone): the helper would repeat its last value
             power = [float(p) for p in gen.rated_power[:num_nodes]]
             power += [0.0] * (num_nodes - len(power))
-            return existing_power_in_service(
+            power = existing_power_in_service(
                 {"rated_power": power, "initial_age": gen.initial_age,
                  "life_time": gen.life_time, "degradation_rate": gen.degradation_rate},
                 "rated_power", num_nodes, 0)
+            return [p * s for p, s in
+                    zip(power, share_in_service(gen.risk_coefficient, power, num_nodes))]
 
         return [
             (key, in_service(gen))
@@ -4612,19 +4496,28 @@ class Orchestrator:
             if gen.type == "Renewable"
         ]
 
+    @staticmethod
+    def _usable_renewable(re_available: np.ndarray, demand: np.ndarray) -> float:
+        """Renewable energy (MWh) the nodes given can use, ``(hours, nodes)``
+        both: each hour, what they have available together up to what they
+        demand together. The network takes a node's surplus to the others, so
+        only what passes the demand of them all is lost."""
+        return float(np.minimum(re_available.sum(axis=1), demand.sum(axis=1)).sum())
+
     def _calculate_initial_re_penetration(
         self,
         first_year_demand: np.ndarray,
     ) -> float:
-        """Calculate initial RE penetration using per-timestep dispatch estimate.
+        """Initial RE penetration of the whole run, before any solve.
 
         The RE share is renewable over total generation (:func:`re_share`).
-        Before any solve, generation is taken to meet the demand each
-        timestep: the renewable part is ``min(RE_available, demand)`` (excess
-        RE above demand is curtailed) and fossil units make up the rest, so
-        the share is Σ usable RE / Σ demand. This accounts for the temporal
-        mismatch between renewable availability and load profiles. A
-        renewable unit without an availability profile counts at full
+        Generation is taken to meet the demand each timestep: the renewable
+        part is what the renewables of a system have available up to the
+        demand of the system (:meth:`_usable_renewable`; the excess is
+        curtailed) and fossil units make up the rest, so the share is
+        Σ usable RE / Σ demand. The systems of a merged run count each
+        against its own demand (:meth:`_calculate_per_system_initial_re`).
+        A renewable unit without an availability profile counts at full
         capacity, and scheduled outages apply, as in the dispatch.
 
         Args:
@@ -4633,24 +4526,16 @@ class Orchestrator:
         Returns:
             Initial RE penetration as fraction (0-1)
         """
-        hours = first_year_demand.shape[0]
-        num_nodes = first_year_demand.shape[1]
-        re_available = self._renewable_available(
-            self._existing_renewables(num_nodes), hours, num_nodes)
-
-        # Per-timestep: usable RE = min(RE_available, demand)
-        demand = first_year_demand[:hours, :]
-        usable_re = np.minimum(re_available, demand)
-        total_usable_re = float(np.sum(usable_re))
-        total_demand = float(np.sum(demand))
-
-        initial_re = total_usable_re / total_demand if total_demand > 0 else 0.0
-        initial_re = min(1.0, max(0.0, initial_re))
-
+        demand = first_year_demand.sum()
+        if demand <= 0:
+            return 0.0
+        shares = self._calculate_per_system_initial_re(first_year_demand)
+        nodes = self._initial_share_nodes(first_year_demand.shape[1])
+        initial_re = float(sum(
+            shares[name] * first_year_demand[:, span].sum()
+            for name, span in nodes.items()) / demand)
         logger.debug(f"Calculated initial RE penetration: {initial_re:.2%} "
-                    f"(usable RE: {total_usable_re:.0f}, "
-                    f"demand: {total_demand:.0f})")
-
+                     f"(demand: {demand:.0f})")
         return initial_re
 
     def _estimate_achievable_re(
@@ -4664,8 +4549,9 @@ class Orchestrator:
         over the whole network or over ``nodes`` (one system of a merged run:
         its own renewables against its own demand).
 
-        usable_re = min(Σ rated×availability, demand) per timestep, summed and
-        divided by demand — the same dispatch-estimate convention as
+        usable_re = min(Σ rated×availability, Σ demand) per timestep over
+        those nodes (``_usable_renewable``), summed and divided by demand —
+        the same dispatch-estimate convention as
         ``_calculate_initial_re_penetration`` and the master's energy-based RE
         constraint, but evaluated against the cumulative (post-investment)
         capacities for this year.
@@ -4685,7 +4571,7 @@ class Orchestrator:
         if nodes is not None:
             re_available = re_available[:, nodes]
             demand = demand[:, nodes]
-        usable_re = float(np.minimum(re_available, demand).sum())
+        usable_re = self._usable_renewable(re_available, demand)
         total_demand = float(demand.sum())
         return usable_re / total_demand if total_demand > 0 else 0.0
 
@@ -4694,7 +4580,8 @@ class Orchestrator:
         """Renewable power the year's fleet has available per hour and node,
         ``(hours, nodes)`` in MW: the renewable units of *units_config* (the
         existing ones and the plan's builds up to the year), each at its
-        rated power × its availability (``_renewable_available``)."""
+        rated power × its share in service despite the hazards
+        (``risk_coefficient``) × its availability (``_renewable_available``)."""
         b2n = getattr(self, '_bus_to_node', None)
         units = []
         for ukey, udata in units_config.items():
@@ -4712,7 +4599,8 @@ class Orchestrator:
             # demand here are per-node, so aggregate rated to per-node first —
             # otherwise per-bus arrays get indexed as if they were per-node,
             # reading only the first num_nodes buses and grossly undercounting.
-            arr = list(rated)
+            arr = [p * s for p, s in zip(rated, share_in_service(
+                udata.get("risk_coefficient"), rated, len(rated)))]
             rated_per_node = np.zeros(num_nodes)
             if len(arr) == num_nodes:
                 rated_per_node = np.asarray(arr[:num_nodes], dtype=float)
@@ -4823,24 +4711,71 @@ class Orchestrator:
 
     def _system_re_policy(self, name: str) -> tuple[float, float, float]:
         """System *name*'s own RE policy, as its configuration sets it: the
-        target of the last year (``target_re_penetration``) and the least and
-        most its share may grow a year (``min_annual_increment``,
+        target of the last year (``target_re_penetration``; the targets of
+        its years are in ``_re_target_paths``) and the least and most its
+        share may grow a year (``min_annual_increment``,
         ``max_annual_increment``). A merged run keeps each system's, as it
         keeps each system's CO2 budget."""
         system = self.config.systems[name]
         return (float(system.target_re_penetration or 0.0),
                 float(system.min_annual_increment), float(system.max_annual_increment))
 
+    def _system_re_ranges(self, initial_re: dict[str, float]) -> list[tuple]:
+        """The systems of a merged run as the master takes them
+        (``system_node_ranges``, nodes 1-indexed): name, first node, number of
+        nodes, the initial share of *initial_re*, the RE policy
+        (``_system_re_policy``) and the nodes of its development zones, which
+        come after every system's. Empty with one system."""
+        return [(s.system, s.first_node + 1, s.num_nodes, initial_re[s.system],
+                 *self._system_re_policy(s.system), [n + 1 for n in s.extra_nodes])
+                for s in self.primary_system.merged_systems]
+
+    def _re_target_paths(self, years: list[int], ranges: list[tuple],
+                         initial_re: float) -> list[list[float]]:
+        """Each system's RE target in each of *years* (RE-1), a list per
+        system: the systems of *ranges* (``(name, first bus, buses, initial
+        share, ...)``) in their order or, without any, the run's one system
+        from *initial_re*. Perfect foresight asks for the declared years
+        only (``re_declared_targets``); a myopic run follows the path between
+        them (``re_target_trajectory``)."""
+        myopic = getattr(self.config.master_problem, "planning_mode", None) == "myopic"
+        path = re_target_trajectory if myopic else re_declared_targets
+        systems = ([(self.config.systems[rng[0]], rng[3]) for rng in ranges]
+                   or [(self.primary_system, initial_re)])
+        return [path(initial, re_target_positions(
+                         float(system.target_re_penetration or 0.0),
+                         system.target_re_penetration_by_year, years),
+                     len(years), float(system.min_annual_increment),
+                     float(system.max_annual_increment))
+                for system, initial in systems]
+
+    def _warn_re_targets_outside_plan(self, years: list[int]) -> None:
+        """Say which systems declare RE targets by year with none of those
+        years in the plan: nothing is asked of their share."""
+        for name, system in self.config.systems.items():
+            declared = sorted(system.target_re_penetration_by_year)
+            if declared and not any(years[0] <= y <= years[-1] for y in declared):
+                logger.warning(
+                    f"System {name}: target_re_penetration_by_year names "
+                    f"{', '.join(map(str, declared))}, outside the planned years "
+                    f"{years[0]}-{years[-1]}: no year of the plan is asked for them")
+
+    def _initial_share_nodes(self, num_nodes: int) -> dict[str, slice]:
+        """The nodes of each system of the run (one system: all of them)."""
+        offsets = self._system_node_offsets or {}
+        if len(offsets) <= 1:
+            return {next(iter(offsets), self.system_name): slice(0, num_nodes)}
+        ends = [*list(offsets.values())[1:], num_nodes]
+        return {name: slice(start, end)
+                for (name, start), end in zip(offsets.items(), ends)}
+
     def _calculate_per_system_initial_re(
         self,
         first_year_demand: np.ndarray,
     ) -> dict[str, float]:
-        """Calculate initial RE penetration per system using dispatch estimate.
-
-        For each system and timestep, usable RE = ``min(RE_available, demand)``
-        to account for temporal mismatch, over the demand: the system's RE
-        share (renewable over total generation) with generation meeting the
-        demand, as ``_calculate_initial_re_penetration``.
+        """Initial RE penetration of each system: the renewable energy its
+        demand can take each timestep (:meth:`_usable_renewable`) over its
+        demand, as :meth:`_calculate_initial_re_penetration` describes.
 
         Args:
             first_year_demand: Demand array for first year (hours × nodes)
@@ -4848,39 +4783,17 @@ class Orchestrator:
         Returns:
             Dict mapping system name to initial RE penetration (0-1)
         """
-        if not self._system_node_offsets or len(self._system_node_offsets) <= 1:
-            sname = list(self._system_node_offsets.keys())[0] if self._system_node_offsets else self.system_name
-            return {sname: self._calculate_initial_re_penetration(first_year_demand)}
-
-        hours = first_year_demand.shape[0]
-        num_nodes = first_year_demand.shape[1]
-        sys_names = list(self._system_node_offsets.keys())
-        result = {}
-
-        # Per-timestep RE availability at each node (global)
+        hours, num_nodes = first_year_demand.shape
         re_available = self._renewable_available(
             self._existing_renewables(num_nodes), hours, num_nodes)
-
-        for i, sname in enumerate(sys_names):
-            off = self._system_node_offsets[sname]
-            if i + 1 < len(sys_names):
-                cnt = list(self._system_node_offsets.values())[i + 1] - off
-            else:
-                cnt = num_nodes - off
-
-            sys_demand = first_year_demand[:, off:off + cnt]
-            sys_re = re_available[:, off:off + cnt]
-            # Per-timestep per-node: usable RE = min(RE, demand)
-            usable = np.minimum(sys_re, sys_demand)
-            total_usable = float(np.sum(usable))
-            total_dem = float(np.sum(sys_demand))
-
-            re_pen = min(1.0, max(0.0, total_usable / total_dem)) if total_dem > 0 else 0.0
-            result[sname] = re_pen
-            logger.debug(f"  System '{sname}' initial RE: {re_pen:.2%} "
-                        f"(usable RE: {total_usable:.0f}, "
-                        f"demand: {total_dem:.0f})")
-
+        result = {}
+        for name, nodes in self._initial_share_nodes(num_nodes).items():
+            demand = first_year_demand[:, nodes]
+            total = float(demand.sum())
+            usable = self._usable_renewable(re_available[:, nodes], demand)
+            result[name] = min(1.0, max(0.0, usable / total)) if total > 0 else 0.0
+            logger.debug(f"  System '{name}' initial RE: {result[name]:.2%} "
+                         f"(usable RE: {usable:.0f}, demand: {total:.0f})")
         return result
 
     def _bus_pairs_to_node_flows(self, pair_series: dict, num_nodes: int) -> np.ndarray:
@@ -5237,11 +5150,14 @@ class Orchestrator:
                         f"and the configured solver, {self.config.solver.name}, is one "
                         "only the AC formulations of the dispatch take; solver.options "
                         "are not passed to it, master_problem.solver_options are")
-        if master_default_method(self.config):
-            logger.info("Master LP method: HiGHS interior point on the augmented system, "
-                        "without crossover (no method is set; solver.options or "
-                        "master_problem.solver_options set another); the simplex "
-                        "solves a master it does not decide")
+        default = master_default_method(self.config)
+        if default:
+            name, after = (("Gurobi's barrier", "Gurobi's own choice")
+                           if "Method" in default else
+                           ("HiGHS interior point on the augmented system", "the simplex"))
+            logger.info(f"Master LP method: {name}, without crossover (no method is "
+                        "set; solver.options or master_problem.solver_options set "
+                        f"another); {after} solves a master it does not decide")
 
         from esfex.bridge.adapters import life_extension_summary
         ends = life_extension_summary(self.master_system, len(years_range))
@@ -5331,30 +5247,13 @@ class Orchestrator:
             resolution_hours = getattr(temporal, 'resolution_hours', 1)
             hours_per_year_raw = HOURS_STD_YEAR
 
-            # Per-system RE targets
-            target_re = getattr(primary, 'target_re_penetration', 1.0)
             first_year_demand = master_demand[:min(hours_per_year_raw, master_demand.shape[0]), :]
             overall_initial_re = self._calculate_initial_re_penetration(first_year_demand)
-            config_initial_re = getattr(primary, 'initial_re_penetration', None)
-            if config_initial_re and config_initial_re > 0.0:
-                overall_initial_re = config_initial_re
 
             # Per-system initial RE and system_node_ranges
             per_system_initial_re = self._calculate_per_system_initial_re(first_year_demand)
-            system_node_ranges: list[tuple] = []
-            if self._system_node_offsets and len(self._system_node_offsets) > 1:
-                sys_names = list(self._system_node_offsets.keys())
-                for i, sname in enumerate(sys_names):
-                    off = self._system_node_offsets[sname]
-                    if i + 1 < len(sys_names):
-                        cnt = list(self._system_node_offsets.values())[i + 1] - off
-                    else:
-                        cnt = num_nodes - off
-                    sys_init_re = per_system_initial_re.get(sname, overall_initial_re)
-                    # (name, first_bus_1indexed, num_buses, initial_re,
-                    # target_re, min_inc, max_inc)
-                    system_node_ranges.append((sname, off + 1, cnt, sys_init_re,
-                                               *self._system_re_policy(sname)))
+            system_node_ranges = self._system_re_ranges(per_system_initial_re)
+            if system_node_ranges:
                 logger.debug(f"Per-system RE: {per_system_initial_re}")
             # Each system's RE path, for the summary table
             self._master_re_ranges = system_node_ranges
@@ -5370,17 +5269,15 @@ class Orchestrator:
                 if system_node_ranges else {"global": overall_initial_re})
             self._record_plan_limits({}, list(years_range), anchors=cap_anchor)
 
-            # Each year's RE target follows the perfect-foresight trajectory
-            # (RE-1: initial -> TARGET_RE_PENETRATION over the horizon, steps
-            # clamped to the annual increments), not last year's outcome.
+            # Each year's RE target follows the path between the declared
+            # targets (steps clamped to the annual increments), not last
+            # year's outcome: a one-year master does not see them ahead.
+            # Each system on its own path, to its own targets
             min_inc = getattr(primary, 'min_annual_increment', 0.01)
             max_inc = getattr(primary, 'max_annual_increment', 0.10)
-            re_paths = [re_target_trajectory(overall_initial_re, target_re, num_years,
-                                             min_inc, max_inc)]
-            if system_node_ranges:
-                # Each system on its own path, to its own target
-                re_paths = [re_target_trajectory(init, s_target, num_years, s_min, s_max)
-                            for _, _, _, init, s_target, s_min, s_max in system_node_ranges]
+            re_paths = self._re_target_paths(years_range, system_node_ranges,
+                                             overall_initial_re)
+            self._warn_re_targets_outside_plan(years_range)
 
             # The representative days (or TSAM periods) and the critical
             # days, chosen once for the horizon: every annual master models
@@ -5465,16 +5362,12 @@ class Orchestrator:
                 # 1. This year's RE target on the horizon trajectory
                 year_targets = {(s + 1, 1): path[y_idx] for s, path in enumerate(re_paths)}
                 year_target_re = re_paths[0][y_idx]
-                # The minimum-increment floor (RE-3) perfect foresight places
-                # on this year: anchored where its chain stands the year
-                # before (initial share + y_idx minimum steps, at most 100 %)
-                year_anchor = myopic_re_anchor(overall_initial_re, min_inc, y_idx)
                 # The maximum increment caps the growth over the renewable
                 # share of demand the previous year achieved (year 0: the
                 # initial share), in [0, 1]
                 share_anchor = [min(max(a, 0.0), 1.0) for a in cap_anchor.values()]
                 logger.debug(f"  RE target: {year_target_re:.2%} (achieved last year: "
-                             f"{current_re:.2%}, floor anchor: {year_anchor:.2%})")
+                             f"{current_re:.2%})")
 
                 # 2. The master system as this year sees it: units aged,
                 # earlier years' builds as existing units, limits reduced
@@ -5540,16 +5433,7 @@ class Orchestrator:
                                 }
                                 stochastic_scenario_dicts.append(sc_dict)
 
-                # 6. Build per-system node ranges with current RE for this year
-                year_sys_ranges: list[tuple] = []
-                if system_node_ranges:
-                    for name, first_bus, n_bus, init, s_target, s_min, s_max in \
-                            system_node_ranges:
-                        year_sys_ranges.append(
-                            (name, first_bus, n_bus, myopic_re_anchor(init, s_min, y_idx),
-                             s_target, s_min, s_max))
-
-                # 7. Create single-year MasterProblem
+                # 6. Create single-year MasterProblem
                 master = MasterProblemAdapter(
                     config=self.config,
                     years=[year],
@@ -5564,10 +5448,10 @@ class Orchestrator:
                     budget_left_before=(None if budget is None else [
                         budget_left(budget, budget_spent.get(y, 0.0)) for y in range(y_idx)]),
                     target_re_penetration=year_target_re,
-                    initial_re_penetration=year_anchor,
+                    initial_re_penetration=overall_initial_re,
                     min_re_increment=min_inc,
                     max_re_increment=max_inc,
-                    system_node_ranges=year_sys_ranges,
+                    system_node_ranges=system_node_ranges,
                     re_target_override=year_targets,
                     re_share_anchor=share_anchor,
                     # Room left on each corridor after earlier years' lines
@@ -5781,15 +5665,16 @@ class Orchestrator:
         """``_master_re_profiles`` with, for each profile, the renewable
         capacity behind it (MW): the rated power of the existing units plus
         the investment limit of the candidate technologies sharing it, over
-        all nodes. It weighs the profile in the renewable supply of the
-        critical days (``master_critical_days``)."""
+        all nodes, × their share in service (``risk_coefficient``). It weighs
+        the profile in the renewable supply of the critical days
+        (``master_critical_days``)."""
         cache = self._availability_cache or {}
         groups: dict[bytes, list] = {}
-        units = [(k, g.rated_power) for k, g in self.primary_system.generators.items()
-                 if g.type == "Renewable"]
-        units += [(k, t.invest_max_power) for k, t in self.primary_system.technologies.items()
-                  if t.type == "Renewable"]
-        for key, cap in units:
+        units = [(k, g.rated_power, g.risk_coefficient)
+                 for k, g in self.primary_system.generators.items() if g.type == "Renewable"]
+        units += [(k, t.invest_max_power, t.risk_coefficient)
+                  for k, t in self.primary_system.technologies.items() if t.type == "Renewable"]
+        for key, cap, risk in units:
             avail = cache.get(key)
             if avail is None or len(avail) == 0:
                 continue
@@ -5799,6 +5684,7 @@ class Orchestrator:
             if resolution_hours > 1:
                 avail = aggregate_to_resolution(avail, target_hours=resolution_hours)
             cap = np.asarray(cap or [], dtype=float)
+            cap = cap * share_in_service(risk, cap, len(cap))
             mask = np.zeros(avail.shape[1], dtype=bool)
             if len(cap) == avail.shape[1]:
                 mask = cap > 0
@@ -5979,17 +5865,23 @@ class Orchestrator:
         critical days, the days of the horizon with the largest net load
         (``master_critical_days``: horizon-mean demand against the renewable
         profiles weighted by the capacity behind each). Each critical day
-        stands for one day of the year. The representative days share the
-        rest, reweighted so the year keeps their demand and renewable energy
-        (``master_day_weights``); a critical day leaves its TSAM cluster
-        instead (``with_critical_days``), so every TSAM weight stays the
-        period's count of days in the year, the days the master's seasonal
-        storage runs through (the renewable profiles are then rescaled to
-        the year's energy). Also the storage firm hours of the adequacy
+        stands for the days of the year that are more like it than like any
+        other modelled day, itself included (``master_nearest_days``). The
+        representative days share the rest, reweighted so the year keeps
+        their demand and renewable energy (``master_day_weights``); with
+        TSAM those days leave their clusters instead
+        (``with_critical_days``), so every TSAM weight stays the period's
+        count of days in the year, the days the master's seasonal storage
+        runs through (the renewable profiles are then rescaled to the
+        year's energy). Also the storage firm hours of the adequacy
         constraint: ``master_problem.storage_firm_hours`` or the longest
         stretch without solar on the critical days. Logged with their
         dates."""
-        from esfex.bridge.adapters import master_critical_days, master_day_weights
+        from esfex.bridge.adapters import (
+            master_critical_days,
+            master_day_weights,
+            master_nearest_days,
+        )
         from esfex.models.tsam import with_critical_days
 
         master_cfg = getattr(self.config, 'master_problem', None)
@@ -6004,21 +5896,28 @@ class Orchestrator:
 
         profiles = self._master_re_profiles_with_capacity(resolution_hours)
         series = [s for _, _, s, _ in profiles]
+        capacities = [c for _, _, _, c in profiles]
         critical, firm_hours = master_critical_days(
             demand_agg, num_years, master_cfg.critical_days if master_cfg else 3,
             master_cfg.min_day_separation if master_cfg else 5, resolution_hours,
-            series, [c for _, _, _, c in profiles], exclude=base)
+            series, capacities, exclude=base)
         weights: list[float] = []
         if critical and tsam is not None:
-            tsam = with_critical_days(tsam, critical, 24 // max(1, resolution_hours))
+            nearest = master_nearest_days(demand_agg, num_years, base + critical,
+                                          resolution_hours, series, capacities)
+            tsam = with_critical_days(tsam, critical, 24 // max(1, resolution_hours),
+                                      nearest=nearest or None)
             weights = list(tsam.period_weights)
         elif critical:
             weights = master_day_weights(demand_agg, num_years, base, critical,
-                                         resolution_hours, series)
+                                         resolution_hours, series, capacities=capacities)
         if critical:
             logger.info("Critical days (lowest renewable supply against demand), the same "
-                        "for every planning year, one day of the year each: %s",
-                        self._rep_day_dates(critical, resolution_hours))
+                        "for every planning year, with the days of the year each stands "
+                        "for (itself and the days most like it): %s",
+                        ", ".join(
+                            f"{self._rep_day_dates([day], resolution_hours)} ({days:g})"
+                            for day, days in zip(critical, weights[len(base):])))
             self._log_rep_day_ratios(
                 "TSAM periods with critical days (before rescaling the renewable "
                 "profiles)" if use_tsam else "Representative and critical days",
@@ -6027,10 +5926,11 @@ class Orchestrator:
         configured = master_cfg.storage_firm_hours if master_cfg else None
         if configured:
             firm_hours = float(configured)
-        logger.info("Storage firm hours in the capacity adequacy: %.1f h (%s); a battery "
-                    "counts min(power, usable energy / %.1f h)", firm_hours,
-                    "configured" if configured else "longest stretch without solar on "
-                    "the critical days", firm_hours)
+        if getattr(self.primary_system, "planning_reserve", False):
+            logger.info("Storage firm hours in the capacity adequacy: %.1f h (%s); a battery "
+                        "counts min(power, usable energy / %.1f h)", firm_hours,
+                        "configured" if configured else "longest stretch without solar on "
+                        "the critical days", firm_hours)
 
         if tsam is not None:
             weights = []
@@ -6117,8 +6017,8 @@ class Orchestrator:
     ) -> tuple[SystemConfig, list[tuple[str, str]], list[tuple[str, str]]]:
         """The merged master system as myopic year *y_idx* sees it.
 
-        Starts from ``self.master_system`` (node-level, keys
-        ``{system}__{key}`` in a multi-system run):
+        Starts from ``self.master_system`` (keys ``{system}__{key}`` in a
+        multi-system run):
 
         * existing generators and batteries are *y_idx* years older;
         * capacity built in earlier years (*built*, see
@@ -6127,10 +6027,9 @@ class Orchestrator:
           the nodes where it was built, one unit per technology and build
           year, aged from the build year with the technology's degradation
           and retired at its lifetime, as perfect foresight counts its
-          investments. On a bus-level master (a system with buses: one node,
-          or development zones) each bus with capacity gets its own unit,
-          pinned to that bus (``bus_id_per_node``); the adapter would place a
-          node-level unit at the node's first bus;
+          investments. A unit sits on one bus of each node
+          (``bus_id_per_node``): where a node has capacity on several, its
+          second bus goes to a second unit, and so on;
         * each technology's ``invest_max`` is reduced by what was built and
           is still in service (a build that retires frees its room, as in
           perfect foresight);
@@ -6160,8 +6059,7 @@ class Orchestrator:
         def _reduce(limits, used):
             return [remaining_limit(lim, used[i]) for i, lim in enumerate(rep(limits))]
 
-        # *built* arrays are per master bus: one per node on a node-level
-        # master, the system's buses otherwise
+        # *built* arrays are per bus
         from esfex.bridge.converters import node_bus_mapping_required
         buses = base.buses if node_bus_mapping_required(base.buses, n) else []
 
@@ -6179,14 +6077,20 @@ class Orchestrator:
             if not buses:
                 yield "", None, arrays
                 return
+            layers: list[dict[int, int]] = []        # {node: index of its bus}
             for b, bus in enumerate(buses):
                 if any(b < len(a) and a[b] > 0 for a in arrays):
-                    node_arrays = []
-                    for a in arrays:
-                        na = np.zeros(n)
-                        na[bus.parent_node] = a[b] if b < len(a) else 0.0
-                        node_arrays.append(na)
-                    yield f"__{bus.bus_id}", {bus.parent_node: bus.bus_id}, node_arrays
+                    free = next((lay for lay in layers if bus.parent_node not in lay), None)
+                    if free is None:
+                        layers.append(free := {})
+                    free[bus.parent_node] = b
+            for k, layer in enumerate(layers, 1):
+                node_arrays = [np.zeros(n) for _ in arrays]
+                for node, b in layer.items():
+                    for out, a in zip(node_arrays, arrays):
+                        out[node] = a[b] if b < len(a) else 0.0
+                yield (f"__{k}" if k > 1 else "",
+                       {node: buses[b].bus_id for node, b in layer.items()}, node_arrays)
 
         built_gens: list[tuple[str, str]] = []
         used: dict[str, np.ndarray] = {}
@@ -6369,9 +6273,8 @@ class Orchestrator:
         """Record a myopic year's technology investments in *built*.
 
         Keys of *year_inv* index the master's technologies and its network
-        buses: one per node in the merged master system, the system's own
-        buses on a bus-level master (one node, or development zones; the
-        adapter lays a reduced network's results out on them). Entries go to
+        buses (the adapter lays a reduced network's results out on the
+        system's own). Entries go to
         ``built[kind][(technology key, y_idx)]`` as per-master-bus arrays, so
         :meth:`_prepare_system_for_myopic_year` can keep each build at its bus.
         """
@@ -6477,31 +6380,19 @@ class Orchestrator:
             # Use first year demand (before aggregation for more accurate calculation)
             first_year_hours = hours_for_year(years_range[0])
             first_year_demand = master_demand[:min(first_year_hours, master_demand.shape[0]), :]
-            calculated_initial_re = self._calculate_initial_re_penetration(first_year_demand)
-
-            # Use calculated value, or config value if explicitly set
-            initial_re = getattr(primary, 'initial_re_penetration', None)
-            if initial_re is None or initial_re == 0.0:
-                initial_re = calculated_initial_re
+            initial_re = self._calculate_initial_re_penetration(first_year_demand)
             logger.debug(f"Initial RE penetration: {initial_re:.2%}")
 
             # Per-system RE for foresight mode
             foresight_per_system_re = self._calculate_per_system_initial_re(first_year_demand)
-            foresight_sys_ranges: list[tuple] = []
-            if self._system_node_offsets and len(self._system_node_offsets) > 1:
-                sys_names = list(self._system_node_offsets.keys())
-                for i, sname in enumerate(sys_names):
-                    off = self._system_node_offsets[sname]
-                    if i + 1 < len(sys_names):
-                        cnt = list(self._system_node_offsets.values())[i + 1] - off
-                    else:
-                        cnt = first_year_demand.shape[1] - off
-                    sys_init_re = foresight_per_system_re.get(sname, initial_re)
-                    foresight_sys_ranges.append((sname, off + 1, cnt, sys_init_re,
-                                                 *self._system_re_policy(sname)))
+            foresight_sys_ranges = self._system_re_ranges(foresight_per_system_re)
+            if foresight_sys_ranges:
                 logger.debug(f"Per-system initial RE (foresight): {foresight_per_system_re}")
             # Each system's RE path, for the summary table
             self._master_re_ranges = foresight_sys_ranges
+            # The RE targets, in the years that declare one
+            re_paths = self._re_target_paths(years_range, foresight_sys_ranges, initial_re)
+            self._warn_re_targets_outside_plan(years_range)
 
             # --- TSAM clustering (if enabled) ---
             use_tsam = master_cfg.use_tsam if master_cfg else False
@@ -6583,6 +6474,8 @@ class Orchestrator:
                 min_re_increment=getattr(primary, 'min_annual_increment', 0.0),
                 max_re_increment=getattr(primary, 'max_annual_increment', 0.10),
                 system_node_ranges=foresight_sys_ranges,
+                re_target_override={(s + 1, y + 1): share for s, path in enumerate(re_paths)
+                                    for y, share in enumerate(path)},
                 fuel_price_base_year=self._fuel_price_base_year(years_range[0]),
                 # Use configured temporal resolution (e.g., 6 hours reduces model size 6x)
                 temporal_resolution_hours=resolution_hours,
@@ -6731,8 +6624,8 @@ class Orchestrator:
 
                 if year_key in gen_life_ext:
                     for gen_idx, node_values in gen_life_ext[year_key].items():
-                        # node_values: 1.0/0.0 per master location (bus on
-                        # a bus-level master); share of the unit's capacity
+                        # node_values: 1.0/0.0 per bus; share of the unit's
+                        # capacity
                         py_idx = int(gen_idx) - 1  # Convert to 0-indexed
                         retired = self._retired_share(py_idx, node_values, year)
                         if retired > 0.01:  # threshold to avoid floating point noise
@@ -6775,18 +6668,10 @@ class Orchestrator:
                         result.get('bat_tech_power_investment', {}), year_key, bt_lifetimes),
                 }
 
-            # Each year's RE target, as the master had it (RE-1): the path
-            # from each system's initial share, as the myopic mode hands it
-            # on. The share the plan reached (re_penetration_by_year) was
-            # handed on instead: a target for the dispatch even without one
-            # Each system on its own path, to its own target
-            re_targets_by_year = dispatch_re_targets(years_range, [
-                re_target_trajectory(init, target, len(years_range), min_inc, max_inc)
-                for _, _, _, init, target, min_inc, max_inc in (foresight_sys_ranges or [(
-                    None, None, None, initial_re,
-                    getattr(primary, 'target_re_penetration', 0.5),
-                    getattr(primary, 'min_annual_increment', 0.0),
-                    getattr(primary, 'max_annual_increment', 0.10))])])
+            # Each year's RE target, as the master had it (RE-1). The share
+            # the plan reached (re_penetration_by_year) was handed on
+            # instead: a target for the dispatch even without one
+            re_targets_by_year = dispatch_re_targets(years_range, re_paths)
 
             return investments_by_year, retirements_by_year, cumulative_capacities_by_year, re_targets_by_year
 
@@ -6986,22 +6871,8 @@ class Orchestrator:
                         for g_jl, node_vals in gen_data.items():
                             g_idx = int(g_jl) - 1
                             if 0 <= g_idx < len(gen_names):
-                                vals = np.asarray(node_vals).ravel()
-                                # Master returns per-bus vectors; collapse
-                                # to per-node so the destination shape
-                                # ``[year, gen, node]`` is respected even
-                                # when master's bus count differs from the
-                                # primary system's node count (e.g. when
-                                # the master ran on a 19-bus topology
-                                # while ``num_nodes`` reflects the merged
-                                # 1-node system view).
-                                if len(vals) > num_nodes:
-                                    # Sum over buses into the single node
-                                    # (or take max if you prefer peak); for
-                                    # MGA reporting the sum is most natural.
-                                    vals = np.array([vals.sum()])
-                                n_to_copy = min(len(vals), num_nodes)
-                                cumul_gen_arr[y_idx, g_idx, :n_to_copy] = vals[:n_to_copy]
+                                cumul_gen_arr[y_idx, g_idx] = self._master_values_by_node(
+                                    node_vals, num_nodes)
                 grp.create_dataset("cumulative_gen_capacity", data=cumul_gen_arr)
 
             # Store generator and battery names for reference
@@ -7026,9 +6897,9 @@ class Orchestrator:
                     sg = systems_grp.create_group(sname)
                     sg.attrs["node_offset"] = smap["node_offset"]
                     sg.attrs["node_count"] = smap["node_count"]
-
-                    off = smap["node_offset"]
-                    cnt = smap["node_count"]
+                    # The node of each column of the slices
+                    nodes = smap["nodes"]
+                    sg.attrs["nodes"] = nodes
 
                     # Filter technologies belonging to this system
                     sys_tech_indices: list[int] = []
@@ -7054,32 +6925,32 @@ class Orchestrator:
                         if "tech_investment" in src_grp:
                             full = src_grp["tech_investment"][:]
                             if sys_tech_indices:
-                                sliced = full[:, sys_tech_indices, :][:, :, off:off + cnt]
+                                sliced = full[:, sys_tech_indices, :][:, :, nodes]
                                 alt_grp.create_dataset("tech_investment", data=sliced)
 
                         # Battery tech power investments
                         if "bat_tech_power_investment" in src_grp:
                             full = src_grp["bat_tech_power_investment"][:]
                             if sys_bat_tech_indices:
-                                sliced = full[:, sys_bat_tech_indices, :][:, :, off:off + cnt]
+                                sliced = full[:, sys_bat_tech_indices, :][:, :, nodes]
                                 alt_grp.create_dataset("bat_tech_power_investment", data=sliced)
 
                         # Battery tech capacity investments
                         if "bat_tech_capacity_investment" in src_grp:
                             full = src_grp["bat_tech_capacity_investment"][:]
                             if sys_bat_tech_indices:
-                                sliced = full[:, sys_bat_tech_indices, :][:, :, off:off + cnt]
+                                sliced = full[:, sys_bat_tech_indices, :][:, :, nodes]
                                 alt_grp.create_dataset("bat_tech_capacity_investment", data=sliced)
 
                         # The system's own equity of builds
-                        tech_mw = (src_grp["tech_investment"][:][:, sys_tech_indices, off:off + cnt]
-                                   .sum(axis=0) if sys_tech_indices else np.zeros((0, cnt)))
+                        tech_mw = (src_grp["tech_investment"][:][:, sys_tech_indices, :][:, :, nodes]
+                                   .sum(axis=0) if sys_tech_indices else np.zeros((0, len(nodes))))
                         bat_mw = (src_grp["bat_tech_power_investment"][:][
-                                      :, sys_bat_tech_indices, off:off + cnt].sum(axis=0)
-                                  if sys_bat_tech_indices else np.zeros((0, cnt)))
+                                      :, sys_bat_tech_indices, :][:, :, nodes].sum(axis=0)
+                                  if sys_bat_tech_indices else np.zeros((0, len(nodes))))
                         alt_grp.attrs["gini_nodes"] = gini_coefficient(
                             tech_mw.sum(axis=0) + bat_mw.sum(axis=0),
-                            None if node_demand is None else node_demand[off:off + cnt])
+                            None if node_demand is None else node_demand[nodes])
                         alt_grp.attrs["gini_technologies"] = gini_coefficient(
                             np.concatenate([tech_mw.sum(axis=1), bat_mw.sum(axis=1)]))
 
@@ -7088,7 +6959,7 @@ class Orchestrator:
                             full = src_grp["cumulative_gen_capacity"][:]
                             sys_g_idxs = smap["gen_indices"]
                             if sys_g_idxs:
-                                sliced = full[:, sys_g_idxs, :][:, :, off:off + cnt]
+                                sliced = full[:, sys_g_idxs, :][:, :, nodes]
                                 alt_grp.create_dataset("cumulative_gen_capacity", data=sliced)
 
                     # Store per-system gen/bat names
@@ -7194,8 +7065,7 @@ class Orchestrator:
 
     def _master_values_by_node(self, values, num_nodes: int) -> np.ndarray:
         """One unit's or technology's per-location master values (MW, MWh)
-        as a per-node array: the values of a node's buses are summed on a
-        bus-level master (see :meth:`_master_on_buses`)."""
+        as a per-node array: the values of a node's buses are summed."""
         arr = np.asarray(values, dtype=float)
         out = np.zeros(num_nodes)
         if not self._master_on_buses():
@@ -7217,7 +7087,7 @@ class Orchestrator:
         """*investments* (``{key: value}`` of the master) with each key's
         location index turned into its node, values of a node's buses summed
         (``transfer_investment``: one key per pair of nodes, the lower node
-        first; within one node dropped). Identity on a node-level master."""
+        first; within one node dropped)."""
         out: dict = {}
         for key, value in investments.items():
             parts = str(key).split("_")
@@ -7533,7 +7403,7 @@ class Orchestrator:
 
         *flags* is its share in service per master location (1 within its
         lifetime; past it, the share the master keeps by life extension, 0
-        when it retires it), per bus on a bus-level master. With *year*, the
+        when it retires it), per bus. With *year*, the
         nodes where the NPV-based retirement retired it by then
         (``self._npv_retirements``) are retired in full. Each
         node is retired as far as its locations are, weighted by the unit's
@@ -7607,7 +7477,7 @@ class Orchestrator:
 
         # Per-node investment accumulators. Investments are per candidate
         # technology (not per existing unit); the master's last index is a
-        # bus on a bus-level master, summed onto its node here.
+        # bus, summed onto its node here.
         tech_names = [t.name or k for k, t in self.master_system.technologies.items()]
         bat_tech_names = [t.name or k
                           for k, t in self.master_system.battery_technologies.items()]
@@ -7746,15 +7616,11 @@ class Orchestrator:
 
         # demand_growth is not used anymore - EV growth is embedded in profiles
         demand_growth = 0.0  # Base demand doesn't grow, only EV demand grows via S-curve
-        re_target_final = self.primary_system.target_re_penetration if hasattr(self.primary_system, 'target_re_penetration') else 0.0
 
-        # Calculate initial RE penetration from existing capacity if not set
-        re_target_initial = getattr(self.primary_system, 'initial_re_penetration', None)
-        if re_target_initial is None or re_target_initial == 0.0:
-            # Calculate from existing capacity
-            first_year_demand = self._base_demand[:min(hours_per_year, len(self._base_demand))]
-            re_target_initial = self._calculate_initial_re_penetration(first_year_demand)
-        logger.debug(f"RE target final={re_target_final}, initial={re_target_initial:.2%}")
+        # Initial RE penetration from existing capacity
+        first_year_demand = self._base_demand[:min(hours_per_year, len(self._base_demand))]
+        re_target_initial = self._calculate_initial_re_penetration(first_year_demand)
+        logger.debug(f"RE target table: initial share {re_target_initial:.2%}")
 
         demand_table = Table(title=f"Demand & RE Target Summary - {system_name}", show_header=True, title_style="bold blue")
         demand_table.add_column("Year", style="bold", justify="center")
@@ -7762,20 +7628,12 @@ class Orchestrator:
         demand_table.add_column("EV Demand (GWh)", justify="right")
         demand_table.add_column("Total Demand (GWh)", justify="right")
 
-        num_years = len(years_range)
-        # The RE-1 path the master follows (steps clamped to the increments);
-        # a merged run has one per system, each to its own target
-        ranges = getattr(self, "_master_re_ranges", None)
-        if ranges:
-            re_paths = {
-                f"RE Target {sname} (%)": re_target_trajectory(
-                    initial, target, num_years, min_inc, max_inc)
-                for sname, _, _, initial, target, min_inc, max_inc in ranges}
-        else:
-            re_paths = {"RE Target (%)": re_target_trajectory(
-                re_target_initial, re_target_final, num_years,
-                getattr(self.primary_system, 'min_annual_increment', 0.01),
-                getattr(self.primary_system, 'max_annual_increment', 0.10))}
+        # The RE targets the master had (RE-1); a merged run has one path per
+        # system, each to its own targets
+        ranges = getattr(self, "_master_re_ranges", None) or []
+        re_paths = dict(zip(
+            [f"RE Target {rng[0]} (%)" for rng in ranges] or ["RE Target (%)"],
+            self._re_target_paths(years_range, ranges, re_target_initial)))
         for column in re_paths:
             demand_table.add_column(column, justify="right")
         for y_idx, year in enumerate(years_range):
@@ -7803,7 +7661,8 @@ class Orchestrator:
                 f"{base_dem_gwh:,.1f}",
                 f"{ev_dem_gwh:,.1f}" if ev_dem_gwh > 0.01 else "-",
                 f"{total_dem_gwh:,.1f}",
-                *(f"{path[y_idx] * 100:.1f}%" for path in re_paths.values())
+                *(f"{path[y_idx] * 100:.1f}%" if path[y_idx] > 0 else "-"
+                  for path in re_paths.values())
             )
 
         console.print(demand_table)
@@ -9174,6 +9033,7 @@ class Orchestrator:
         # --- Technology selling prices ---
         if result.gen_output is not None and result.prices is not None:
             tech_prices = {}
+            step_hours = self.config.temporal.resolution_hours
             n_gen = result.gen_output.shape[0]
             hours = result.gen_output.shape[2]
             # Keyed by the unit's HDF5 dataset name: unique (homonymous
@@ -9201,8 +9061,8 @@ class Orchestrator:
                 if rows:
                     tech_prices[name] = {
                         "prices_weights": np.array(rows),
-                        "total_generation": total_gen,
-                        "total_revenue": total_rev,
+                        "total_generation": total_gen * step_hours,
+                        "total_revenue": total_rev * step_hours,
                         "average_selling_price": total_rev / total_gen if total_gen > 0 else 0.0,
                         "technology_type": gen.type,
                     }
@@ -9442,6 +9302,12 @@ class Orchestrator:
                     "solver": linear_solver(self.config.solver)})
                 run_system = run_system.model_copy(update={"power_flow_mode": "dcopf"})
 
+            # What a window's input holds that no window changes (the units'
+            # vectors, the network) is converted once and kept for the run
+            static_conversions = getattr(self, "_static_conversions", None)
+            if static_conversions is None:
+                static_conversions = self._static_conversions = StaticConversions()
+
             # Create PowerSystem adapter with cached availability and inflow
             # Pass ESFEXConfig (not just SystemConfig) so the adapter can
             # access temporal.resolution_hours for correct availability slicing
@@ -9469,6 +9335,7 @@ class Orchestrator:
                 re_target_ranges=re_target_ranges if mid_term else None,
                 system_config=run_system,
                 config_path=self.config_path,
+                static_conversions=static_conversions,
             )
 
             # Build power system model
@@ -9956,120 +9823,23 @@ class Orchestrator:
                 logger.debug(f"Converter {convs[idx].name}: +{value:.1f} MW built")
 
     def _apply_transfer_investments(self, investments: dict[str, float]) -> None:
-        """Apply transmission investment decisions to the network, and raise
-        the limits of the transmission interfaces they are on."""
-        with _growing_interfaces(self.primary_system):
-            self._build_transfer_investments(investments)
+        """Add transmission investment decisions to the dispatch's network,
+        and raise the limits of the transmission interfaces they are on.
 
-    def _build_transfer_investments(
-        self,
-        investments: dict[str, float],
-    ) -> None:
-        """Add transmission investment decisions to the network.
-
-        Updates BOTH:
-        1. ``primary_system.nodes.nodes_connections`` (legacy adjacency
-           matrix, still used by master DC-OPF).
-        2. ``primary_system.transmission_lines_geo`` capacities — without
-           this the operational bus-level DC-OPF never sees the master's
-           transmission investments and continues to shed at the same
-           rate it did before the investment, defeating the master's
-           cost-minimisation rationale.
-        3. The ``rated_power_mva`` of the transformers of a corridor with
-           no line: the master counts what it builds there on their limit.
-
-        The master's indices are its own buses. When the master is
-        node-level (one bus per node, the merged multi-node case) the
-        additional MW of a node pair ``(i, j)`` is distributed proportionally
-        across the bus-level lines connecting those nodes. When the master
-        shares the operational bus network (single-node systems), it goes to
-        the lines joining exactly those two buses. With no such line it goes
-        to the transformers joining them, in proportion to their rating
-        (``_add_build``); with neither, the value is retained only in the
-        node adjacency matrix.
+        The master and the dispatch have the same buses, so what is built on
+        a corridor goes to the lines joining its two buses, in proportion to
+        their capacity, or to the transformers when no line joins them, and
+        to the node adjacency matrix (:func:`add_corridor_builds`). The
+        master's own network stays the first year's (:func:`plan_network`).
 
         Args:
             investments: Investment dict from master problem, may contain
                 keys like ``transfer_investment_I_J``.
         """
-        num_nodes = self._num_nodes
-        conn = np.array(self.primary_system.nodes.nodes_connections).reshape(
-            num_nodes, num_nodes,
-        )
-        # Pre-index bus → node for the operational system once.
-        sys_op = self.primary_system
-        buses_op = sys_op.buses or []
-        bus_to_node_op = {i: b.parent_node for i, b in enumerate(buses_op)}
-        # Group inter-node lines by node pair (sorted) and pre-compute
-        # the current sum of their capacities for proportional scaling.
-        from collections import defaultdict
-        lines_by_pair: dict[tuple[int, int], list] = defaultdict(list)
-        for ln in (sys_op.transmission_lines_geo or []):
-            fb, tb = ln.from_bus, ln.to_bus
-            if fb is None or tb is None:
-                continue
-            if fb not in bus_to_node_op or tb not in bus_to_node_op:
-                continue
-            ni, nj = bus_to_node_op[fb], bus_to_node_op[tb]
-            if ni == nj:
-                continue  # intra-node line — master invests on inter-node corridor
-            key = (min(ni, nj), max(ni, nj))
-            lines_by_pair[key].append(ln)
-
-        # Master bus index → node, and whether the master indexes the
-        # operational buses themselves.
-        master_buses = self.master_system.buses or []
-        bus_level = self.master_system is sys_op and bool(buses_op)
-
-        def _master_node(idx: int) -> int:
-            return master_buses[idx].parent_node if idx < len(master_buses) else idx
-
-        lines_by_buses: dict[tuple[int, int], list] = defaultdict(list)
-        if bus_level:
-            for ln in (sys_op.transmission_lines_geo or []):
-                fb, tb = ln.from_bus, ln.to_bus
-                if fb is not None and tb is not None and fb != tb:
-                    lines_by_buses[(min(fb, tb), max(fb, tb))].append(ln)
-        # Transformers of each corridor: bus pairs on a bus-level master,
-        # node pairs otherwise
-        corridor_transformers = transformers_by_pair(sys_op, by_node=not bus_level)
-
-        # One value per corridor: when both i→j and j→i exist the master
-        # holds them equal and its line capacity counts one of them.
         corridors = corridor_builds(investments)
-
-        applied = 0
-        scaled_bus_lines = 0
-        scaled_transformers = 0
-        for (i_bus, j_bus), value in corridors.items():
-            i_idx, j_idx = _master_node(i_bus), _master_node(j_bus)
-            if 0 <= i_idx < num_nodes and 0 <= j_idx < num_nodes:
-                if i_idx != j_idx:
-                    conn[i_idx, j_idx] += value
-                    conn[j_idx, i_idx] += value
-                applied += 1
-                # Mirror into the bus-level lines of the same corridor, in
-                # proportion to their capacity (equally when they have none);
-                # with no line, into its transformers.
-                pair = ((i_bus, j_bus) if bus_level
-                        else (min(i_idx, j_idx), max(i_idx, j_idx)))
-                lines = (lines_by_buses if bus_level else lines_by_pair).get(pair, [])
-                transformers = corridor_transformers.get(pair, [])
-                if lines:
-                    _add_build(lines, "capacity_mw", value)
-                    scaled_bus_lines += len(lines)
-                elif transformers:
-                    _add_build(transformers, "rated_power_mva", value)
-                    scaled_transformers += len(transformers)
-        if applied > 0:
-            new_conn = conn.flatten().tolist()
-            self.primary_system.nodes.nodes_connections = new_conn
-            self.master_system.nodes.nodes_connections = new_conn
-            logger.debug(
-                f"Applied {applied} transmission investments to adjacency matrix "
-                f"({scaled_bus_lines} bus-level lines, "
-                f"{scaled_transformers} transformers scaled)"
-            )
+        add_corridor_builds(self.primary_system, corridors)
+        if corridors:
+            logger.debug(f"Applied {len(corridors)} transmission investments to the network")
 
     def _rebuild_unit_names(self, units_config: dict[str, Any],
                             year_offset: int = 0) -> None:
@@ -10218,8 +9988,8 @@ class Orchestrator:
     def _build_system_unit_mapping(self) -> dict[str, dict]:
         """Map generators/batteries to their owning subsystem.
 
-        Uses name prefixes (``"IslaJuventud/Solar PV"``,
-        ``"Investment Cuba/Solar PV"``) to assign each unit in
+        Uses name prefixes (``"Island/Solar PV"``,
+        ``"Investment Mainland/Solar PV"``) to assign each unit in
         ``self._gen_names`` / ``self._bat_names`` to the correct system.
 
         Returns
@@ -10227,7 +9997,9 @@ class Orchestrator:
         dict
             ``{system_name: {"gen_indices": [...], "bat_indices": [...],
             "gen_names": [...], "bat_names": [...],
-            "node_offset": int, "node_count": int}}``
+            "node_offset": int, "node_count": int, "nodes": [...]}}``:
+            ``nodes`` adds to the system's own nodes those of its
+            development zones, which come after every system's
         """
         if not self._system_node_offsets or len(self._system_node_offsets) <= 1:
             # Single system — everything belongs to it
@@ -10243,25 +10015,18 @@ class Orchestrator:
                     "bat_names": list(self._bat_names),
                     "node_offset": 0,
                     "node_count": nn,
+                    "nodes": list(range(nn)),
                 }
             }
 
         sys_names = list(self._system_node_offsets.keys())
-
-        # Compute node counts from offsets + total
-        total_nodes = self.primary_system.nodes.num_nodes or 1
-        sys_info: dict[str, dict] = {}
-        for i, sname in enumerate(sys_names):
-            off = self._system_node_offsets[sname]
-            if i + 1 < len(sys_names):
-                cnt = list(self._system_node_offsets.values())[i + 1] - off
-            else:
-                cnt = total_nodes - off
-            sys_info[sname] = {
+        sys_info: dict[str, dict] = {
+            s.system: {
                 "gen_indices": [], "bat_indices": [],
                 "gen_names": [], "bat_names": [],
-                "node_offset": off, "node_count": cnt,
-            }
+                "node_offset": s.first_node, "node_count": s.num_nodes,
+                "nodes": s.nodes,
+            } for s in self.primary_system.merged_systems}
 
         def _match_system(name: str) -> str | None:
             """Extract system name from unit display name."""
@@ -10419,21 +10184,6 @@ class Orchestrator:
         tech_caps = year_caps.get('tech', {})
         tech_keys = list(self.primary_system.technologies.keys())
 
-        # Master granularity (_master_on_buses, not the array length): a
-        # node-level master (the merged master network, one bus per node)
-        # returns per-node arrays, laid out below on the bus-level
-        # operational network; a bus-level master (the master solves on the
-        # operational buses themselves) returns per-bus arrays.
-        master_per_node = bus_to_node is not None and not self._master_on_buses()
-        first_bus_of_node: dict[int, int] | None = None
-        node_buses_map: dict[int, list[int]] | None = None
-        if master_per_node or bus_to_node is not None:
-            first_bus_of_node = {}
-            node_buses_map = {}
-            for b_idx, b in enumerate(buses):
-                first_bus_of_node.setdefault(b.parent_node, b_idx)
-                node_buses_map.setdefault(b.parent_node, []).append(b_idx)
-
         for t_jl, bus_caps in tech_caps.items():
             t_py = int(t_jl) - 1  # Julia 1-based → Python 0-based
             if t_py < len(tech_keys):
@@ -10441,44 +10191,10 @@ class Orchestrator:
                 tech = self.primary_system.technologies[tech_key]
 
                 bus_arr = np.array(bus_caps)
-                if master_per_node:
-                    # The master plans per-node capacity assuming copper-plate
-                    # within the node. The operational enforces bus-level
-                    # transmission, so the placement of that per-node capacity
-                    # onto buses matters. Distribute it by demand_fraction so
-                    # capacity co-locates with the node's load — this keeps the
-                    # node self-serving (no intra-node transformer binds), which
-                    # is what the master's copper-plate assumption implies.
-                    # Even-split (the previous behavior) stranded capacity on
-                    # non-demand buses, leaving the demand bus transformer-limited
-                    # and shedding load (e.g. Pinar bus304, fed by one 250 MVA
-                    # transformer while carrying 100% of the node's demand).
-                    # Fall back to even-split when the node carries no demand.
-                    bus_rated = [0.0] * num_buses
-                    for n_idx in range(min(len(bus_arr), num_nodes)):
-                        v = float(bus_arr[n_idx])
-                        if v <= 0:
-                            continue
-                        node_buses = node_buses_map.get(n_idx, [])
-                        if not node_buses:
-                            continue
-                        dfracs = [
-                            max(0.0, float(getattr(buses[b], 'demand_fraction', 0.0) or 0.0))
-                            for b in node_buses
-                        ]
-                        dtot = sum(dfracs)
-                        if dtot > 0:
-                            for b_idx, df in zip(node_buses, dfracs):
-                                bus_rated[b_idx] = v * df / dtot
-                        else:
-                            per_bus = v / len(node_buses)
-                            for b_idx in node_buses:
-                                bus_rated[b_idx] = per_bus
-                else:
-                    bus_rated = list(bus_arr[:num_buses])
-                    # Pad to num_buses if shorter
-                    while len(bus_rated) < num_buses:
-                        bus_rated.append(0.0)
+                bus_rated = list(bus_arr[:num_buses])
+                # Pad to num_buses if shorter
+                while len(bus_rated) < num_buses:
+                    bus_rated.append(0.0)
 
                 if max(bus_rated) <= MIN_BUILD:
                     continue
@@ -10522,17 +10238,10 @@ class Orchestrator:
 
         # Create virtual batteries from battery technology investments
         # Keep per-bus arrays so virtual batteries inject at the correct buses.
-        # Same per-node→per-bus expansion as virtual generators when the
-        # master ran on a node-level network.
         bat_tech_pow_caps = year_caps.get('bat_tech_power', {})
         bat_tech_cap_caps = year_caps.get('bat_tech_capacity', {})
         bat_tech_rated_caps = year_caps.get('bat_tech_power_rated', {})
         bat_tech_keys = list(self.primary_system.battery_technologies.keys())
-        bat_master_per_node = bus_to_node is not None and not self._master_on_buses()
-        if bat_master_per_node and first_bus_of_node is None:
-            first_bus_of_node = {}
-            for b_idx, b in enumerate(buses):
-                first_bus_of_node.setdefault(b.parent_node, b_idx)
         for bt_jl in set(list(bat_tech_pow_caps.keys()) + list(bat_tech_cap_caps.keys())):
             bt_py = int(bt_jl) - 1
             if bt_py < len(bat_tech_keys):
@@ -10542,42 +10251,12 @@ class Orchestrator:
                 pow_arr = np.array(bat_tech_pow_caps.get(bt_jl, np.zeros(num_buses)))
                 cap_arr = np.array(bat_tech_cap_caps.get(bt_jl, np.zeros(num_buses)))
 
-                if bat_master_per_node:
-                    # Distribute per-node battery power/energy by demand_fraction
-                    # so storage co-locates with the node's load (same rationale
-                    # as the generator placement above: the master is per-node
-                    # copper-plate, so storage must sit at the demand bus to be
-                    # usable without binding the node's internal transformer).
-                    # Fall back to the node's first bus when it carries no demand.
-                    bus_pow = [0.0] * num_buses
-                    bus_cap = [0.0] * num_buses
-                    for n_idx in range(num_nodes):
-                        v_pow = float(pow_arr[n_idx]) if n_idx < len(pow_arr) else 0.0
-                        v_cap = float(cap_arr[n_idx]) if n_idx < len(cap_arr) else 0.0
-                        if v_pow <= 0 and v_cap <= 0:
-                            continue
-                        node_buses = node_buses_map.get(n_idx, []) if node_buses_map else []
-                        dfracs = [
-                            max(0.0, float(getattr(buses[b], 'demand_fraction', 0.0) or 0.0))
-                            for b in node_buses
-                        ]
-                        dtot = sum(dfracs)
-                        if node_buses and dtot > 0:
-                            for b_idx, df in zip(node_buses, dfracs):
-                                bus_pow[b_idx] += v_pow * df / dtot
-                                bus_cap[b_idx] += v_cap * df / dtot
-                        else:
-                            tgt = first_bus_of_node.get(n_idx)
-                            if tgt is not None:
-                                bus_pow[tgt] += v_pow
-                                bus_cap[tgt] += v_cap
-                else:
-                    bus_pow = list(pow_arr[:num_buses])
-                    bus_cap = list(cap_arr[:num_buses])
-                    while len(bus_pow) < num_buses:
-                        bus_pow.append(0.0)
-                    while len(bus_cap) < num_buses:
-                        bus_cap.append(0.0)
+                bus_pow = list(pow_arr[:num_buses])
+                bus_cap = list(cap_arr[:num_buses])
+                while len(bus_pow) < num_buses:
+                    bus_pow.append(0.0)
+                while len(bus_cap) < num_buses:
+                    bus_cap.append(0.0)
 
                 if max(bus_pow) <= MIN_BUILD and max(bus_cap) <= MIN_BUILD:
                     continue
@@ -10603,14 +10282,12 @@ class Orchestrator:
                 if rated is not None:
                     # Fixed O&M on the rated power built, as the master
                     # charges it: the power above is degraded, so its
-                    # fixed_cost is scaled by rated / degraded at each
-                    # master location (a bus's node on a node-level master)
+                    # fixed_cost is scaled by rated / degraded at each bus
                     rated = np.asarray(rated, dtype=float)
 
                     def _om_scale(b_idx):
-                        loc = bus_to_node[b_idx] if bat_master_per_node else b_idx
-                        deg = float(pow_arr[loc]) if loc < len(pow_arr) else 0.0
-                        rat = float(rated[loc]) if loc < len(rated) else 0.0
+                        deg = float(pow_arr[b_idx]) if b_idx < len(pow_arr) else 0.0
+                        rat = float(rated[b_idx]) if b_idx < len(rated) else 0.0
                         return rat / deg if deg > 0 and rat > 0 else 1.0
 
                     unit = updated[vbat_key]
@@ -10733,6 +10410,13 @@ class Orchestrator:
                     nn = sys.nodes.num_nodes or int(math.sqrt(len(sys.nodes.nodes_connections)))
                     subsys_node_counts.append(nn)
                 f.attrs["subsystem_node_counts"] = subsys_node_counts
+                # The system (index in subsystem_names) of each node of a
+                # development zone; they come after every system's nodes
+                zone_nodes = range(sum(subsys_node_counts), num_nodes)
+                if zone_nodes:
+                    system_of = {n: i for i, s in enumerate(self.primary_system.merged_systems)
+                                 for n in s.extra_nodes}
+                    f.attrs["zone_node_subsystem"] = [system_of.get(n, 0) for n in zone_nodes]
 
             # ==============================================================
             # SYSTEM CONFIGURATION (static, written once)
@@ -10878,8 +10562,10 @@ class Orchestrator:
                         )
                         tlg.create_dataset("waypoints", data=wp_arr)
 
-            # Store fuel route geometry for results visualization
-            if sys.fuel_transport_routes:
+            # Store fuel route geometry for results visualization: the map
+            # draws the fuel flows on it, which only a run with primary
+            # energy has. A network can have a route per pair of nodes
+            if sys.fuel_transport_routes and self._pe_enabled(sys):
                 fr_group = config_group.create_group("fuel_routes")
                 fr_group.attrs["num_routes"] = len(sys.fuel_transport_routes)
                 for i, rt in enumerate(sys.fuel_transport_routes):
@@ -10931,7 +10617,7 @@ class Orchestrator:
         """Sanitize a name for use as an HDF5 dataset name.
 
         HDF5 interprets ``/`` as a path separator, so names like
-        ``"Cuba/Solar PV"`` would create nested groups instead of a
+        ``"Mainland/Solar PV"`` would create nested groups instead of a
         flat dataset.  Replace ``/`` with `` - ``.
         """
         return name.replace("/", " - ")
@@ -11490,6 +11176,8 @@ class Orchestrator:
                     tech_group.attrs["total_generation"] = data["total_generation"]
                     tech_group.attrs["total_revenue"] = data["total_revenue"]
                     tech_group.attrs["average_selling_price"] = data["average_selling_price"]
+                    # Files without it hold sums over steps, not over hours
+                    tech_group.attrs["units"] = "MWh, $, $/MWh"
                     tech_group.attrs["technology_type"] = data["technology_type"]
                     if data["prices_weights"] is not None and len(data["prices_weights"]) > 0:
                         ds = tech_group.create_dataset(
@@ -11557,7 +11245,7 @@ class Orchestrator:
                             ds.attrs["units"] = units
 
             # --- Investments (scalar attrs) ---
-            # Keyed by node: a bus-level master's buses are summed per node
+            # Keyed by node: the values of a node's buses are summed
             if result.investments:
                 for key, val in self._node_investments(result.investments).items():
                     scenario.attrs[f"investment_{key}"] = float(val)
@@ -11744,7 +11432,7 @@ class Orchestrator:
                 # Build node→system lookup
                 node_to_sys: dict[int, str] = {}
                 for sname, smap in mapping.items():
-                    for n in range(smap["node_offset"], smap["node_offset"] + smap["node_count"]):
+                    for n in smap["nodes"]:
                         node_to_sys[n] = sname
 
                 # Aggregate flows between system pairs. power_flow is keyed

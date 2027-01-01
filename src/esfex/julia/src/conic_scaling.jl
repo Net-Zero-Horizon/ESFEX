@@ -18,7 +18,7 @@ model it is given in units of its own:
   a variable whose bounds coincide as a constant.
 
 Values and duals come back in the model's units, those of the rows turned into
-bounds included. A dispatch of Cuba with fuel tanks (contents up to 6e4 t, costs
+bounds included. A dispatch with fuel tanks (contents up to 6e4 t, costs
 in \$) ended DUAL_INFEASIBLE in Clarabel's first iteration without it.
 """
 mutable struct ScaledConic{O <: MOI.AbstractOptimizer, U} <: MOI.AbstractOptimizer
@@ -262,7 +262,7 @@ _dispatch_column_unit(name::AbstractString) =
 The case's solver options, over those the AC mode needs of its solver:
 Clarabel solves the semidefinite relaxation (`acopf_sdp`) with ten times its
 default static regularization. With the default, the factorization of its last
-iterations lost the digits it needed: a 48 h window of Cuba ended
+iterations lost the digits it needed: a 48 h window of one case ended
 NUMERICAL_ERROR at a gap of 6e-5, and with 1e-7 goes down to 1e-6.
 """
 function mode_solver_options(input::PowerSystemInput)

@@ -220,6 +220,29 @@ def test_a_position_stays_in_its_own_system(others):
     ) == ["B__gas", "B__gas", "B__9", "B__li_ion"]
 
 
+def test_investment_terms_name_buses_of_their_own_system():
+    """System A has two nodes and three buses: bus 1 of system B is the
+    fourth of the run (a term on an investment moved by A's nodes: bus 3)."""
+    from esfex.config.schema import BusConfig, MetaNetworkConfig
+    from esfex.runner import Orchestrator
+    from tests.test_runner import _make_esfex_config, _make_system_config
+
+    buses = [BusConfig(bus_index=i, name=f"b{i}", parent_node=n, latitude=0.0, longitude=float(i))
+             for i, n in enumerate((0, 0, 1))]
+    terms = [ConstraintTerm(variable="tech_investment", index=["all", "all", 1]),
+             ConstraintTerm(variable="transfer_investment", index=["all", 1, 2]),
+             ConstraintTerm(variable="load_shed", index=[1, "all"]),
+             ConstraintTerm(variable="curtailment", index=[1, "all"])]
+    a = _make_system_config(name="A").model_copy(update={"buses": buses})
+    b = _make_system_config(name="B").model_copy(update={"custom_constraints": [_cc(terms=terms)]})
+    systems = {"A": a, "B": b}
+    _, merged, _ = Orchestrator._merge_systems(_make_esfex_config(
+        a, systems=systems, meta_network=MetaNetworkConfig(systems=list(systems))))
+    (constraint,) = merged.custom_constraints
+    assert [t.index for t in constraint.terms] == [
+        ["all", "all", 4], ["all", 4, 5], [4, "all"], [3, "all"]]
+
+
 @pytest.mark.julia
 def test_a_run_builds_the_battery_technology_that_the_constraint_names(tmp_path):
     import sys

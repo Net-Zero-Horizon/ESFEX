@@ -76,7 +76,7 @@ class SldResultsLoader:
 
         # Imported lazily to avoid a hard Qt-side import on module load.
         from esfex.visualization.panels.results_charts import (
-            _open_system_config, _system_node_range,
+            _open_system_config, _system_nodes,
         )
 
         with h5py.File(self._path, "r") as f:
@@ -111,9 +111,9 @@ class SldResultsLoader:
             # Multi-system: count only this subsystem's nodes via the
             # root subsystem-layout attrs (set by the runner). Falls
             # back to the global ``num_nodes`` for single-system runs.
-            rng = _system_node_range(f, base_prefix) if base_prefix else None
-            if rng is not None:
-                self._num_nodes = int(rng[1] - rng[0])
+            nodes = _system_nodes(f, base_prefix) if base_prefix else None
+            if nodes is not None:
+                self._num_nodes = len(nodes)
             else:
                 self._num_nodes = int(f.attrs.get("num_nodes", 1))
 

@@ -3,7 +3,7 @@
 The risk and resilience module provides risk measures (CVaR, min-max regret), climate-adjusted resource modeling under Shared Socioeconomic Pathways, natural hazard fragility functions, and resilience metrics. It enables planners to move beyond expected-cost minimization and quantify the robustness of capacity expansion plans against low-probability, high-consequence events. Notation follows the conventions in the [Formulation Overview](overview.md).
 
 !!! warning "What reaches the optimization"
-    Only the per-element `risk_coefficient` (Level 1, [Section 6.1](#61-hazard-aware-capacity-constraints)) enters the optimization, as a derating in the master problem's capacity adequacy constraint. The CVaR and min-max regret objectives, hazard scenarios, recovery dynamics, insurance cost and sectoral VOLL described below are computed by the Risk & Resilience Workbench (`models/hazard_assessment.py`) as analysis and post-processing; the `risk` configuration section is not read by the master problem or the dispatch.
+    Only the per-element `risk_coefficient` (Level 1, [Section 6.1](#61-hazard-aware-capacity-constraints)) enters the optimization, as a factor on the unit's availability in every hour of the master problem and of the dispatch. The CVaR and min-max regret objectives, hazard scenarios, recovery dynamics, insurance cost and sectoral VOLL described below are computed by the Risk & Resilience Workbench (`models/hazard_assessment.py`) as analysis and post-processing; the `risk` configuration section is not read by the master problem or the dispatch.
 
 The module references the following international standards:
 
@@ -19,7 +19,7 @@ The module references the following international standards:
 
 The module operates in three complementary modes:
 
-1. **Pre-optimization (risk-aware investment).** Hazard maps and fragility functions give a per-element risk coefficient that derates capacity in the master problem's capacity adequacy constraint (implemented). Turning hazard maps into discrete damage scenarios that enter the stochastic master problem as recourse blocks, with a risk measure in the objective, is **not implemented**.
+1. **Pre-optimization (risk-aware investment).** Hazard maps and fragility functions give a per-element risk coefficient that derates the unit's availability in the master problem and in the dispatch (implemented). Turning hazard maps into discrete damage scenarios that enter the stochastic master problem as recourse blocks, with a risk measure in the objective, is **not implemented**.
 
 2. **During-optimization (stochastic with CVaR).** Extending the two-stage stochastic program from [Stochastic Programming](stochastic-programming.md) with CVaR variables and constraints is **not implemented**; the stochastic master minimizes expected cost. The formulation in Section 2 is kept as the design reference.
 
@@ -584,7 +584,7 @@ The Workbench can limit the number of scenarios. All the climate scenarios are k
 
 Risk integrates with the Master Problem at two levels:
 
-**Level 1 — Per-element risk coefficient (deterministic).** Each generator, battery, and investment technology receives a geographic risk coefficient \(\rho_{g} \in [0,1]\) that derates its effective capacity in the capacity adequacy constraint. The coefficient is the expected share of a year the element is *in service* despite natural hazards: a rate, like a forced outage rate, and not the chance of surviving the extreme event. An existing generator or battery takes it at its **own geographic location**; a candidate technology, which the master may build at any node, takes one value per node at the **node's centroid** (below). It is computed from the annual probability of each return-period level (RISK-16) and the expected time out of service after an event of that level's intensity. That time weighs the mean restoration time of every damage state by the probability of being in it, Hazus Eq. 8-3 [**[98]**](../reference/bibliography.md#ref98), with the states of RISK-16a:
+**Level 1 — Per-element risk coefficient (deterministic).** Each generator, battery, and investment technology receives a geographic risk coefficient \(\rho_{g} \in [0,1]\) that multiplies its availability. The coefficient is the expected share of a year the element is *in service* despite natural hazards: a rate, like a forced outage rate, and not the chance of surviving the extreme event. An existing generator or battery takes it at its **own geographic location**; a candidate technology, which the master may build at any node, takes one value per node at the **node's centroid** (below). It is computed from the annual probability of each return-period level (RISK-16) and the expected time out of service after an event of that level's intensity. That time weighs the mean restoration time of every damage state by the probability of being in it, Hazus Eq. 8-3 [**[98]**](../reference/bibliography.md#ref98), with the states of RISK-16a:
 
 \[
 \mathbb{E}\!\left[T^{down}_{g,h} \mid im\right] = \sum_{ds \in \mathcal{D}_{g,h}} P(DS = ds \mid im) \, T_{ds}(g)
@@ -620,21 +620,24 @@ The restoration times are the means of the normal restoration functions of Hazus
 - The table is data. `risk.restoration_days` (component type → damage state → days) replaces the values of the components and states it lists; the others keep the table's.
 - A restoration time is the outage of one element restored by its own crew. The time a region waits for crews after a widespread event is not in it.
 
-In the master problem's capacity adequacy constraint (CAP-1, `add_capacity_adequacy_constraints!`), each unit's capacity counts as
+The coefficient multiplies the unit's availability in every hour, in the master problem and in the dispatch:
 
 \[
-C^{eff}_{g,n,y} = C_{g,n,y} \cdot \rho_{g,n} \cdot \alpha^{cc}_{g,n} \cdot (1 - \delta_{g,n})^{age}
+a_{g,n,t} = \rho_{g,n} \cdot a^{prof}_{g,n,t} \cdot o_{g,n,t}
 \tag{RISK-18a}
 \]
 
-for existing generators and candidate technologies; batteries and battery technologies count their power capacity times \(\rho\) and \(\alpha^{cc}\). Capacity kept past its lifetime through life extension counts with \(\alpha^{cc}\) and \(\rho\), like the unit it extends. The coefficient is the `risk_coefficient` list (per node) of each generator, battery, technology and battery technology, default 1.0. It does not affect the dispatch or the investment cost.
+for existing generators and batteries, candidate technologies and battery technologies, and the units the master builds or keeps past their lifetime. The hour of a disaster is not known when a year is planned or dispatched, so the coefficient spreads the outage over the year: the unit gives its expected output in every hour. Whatever reads the availability reads it with the coefficient: the output limits (GEN-1a, BAT-1), the reserve a unit can hold, the curtailment, the initial renewable share and the firm capacity of the adequacy rule (CAP-4), which does not apply it again. The minimum output of a committed generator is multiplied by \(\rho\) too, since the units out of service have none; otherwise a unit with `min_power` above \(\rho\) could never run. The energy capacity of a battery, the investment cost and the unit's fixed costs are not changed. The coefficient is the `risk_coefficient` list (per node) of each generator, battery, technology and battery technology, default 1.0; it counts only at the nodes where the unit has capacity or may be built.
+
+The mean output is what the coefficient represents. It does not represent the loss of many units at the same time, nor the cost of repairing them.
 
 | Symbol | Units | Description |
 |--------|-------|-------------|
-| \(\rho_{g}\) | \([0, 1]\) | Risk coefficient: geographic hazard derating for element \(g\) at its location |
-| \(\alpha^{cc}_{g,n}\) | \([0, 1]\) | Firm share (CAP-4): minimum availability for variable renewables, mean availability over the node's peak period for dispatchable units and storage (1.0 without a profile) |
+| \(\rho_{g}\) | \([0, 1]\) | Risk coefficient: expected share of the year element \(g\) is in service at its location |
+| \(a^{prof}_{g,n,t}\) | \([0, 1]\) | Availability profile (`Availability`; 1 without one) |
+| \(o_{g,n,t}\) | \([0, 1]\) | Factor of the scheduled interruptions (1 outside their windows) |
 
-This applies identically to existing units and new investment technologies. A coastal solar PV with \(\rho = 0.82\) contributes only 82% of its rated power to system adequacy, incentivizing the optimizer to either invest more at risky locations or prefer safer ones.
+This applies identically to existing units and new investment technologies. A coastal gas plant with \(\rho = 0.82\) gives 82 % of the power it would give elsewhere, so the plan builds more at risky locations or prefers safer ones, and the dispatch finds the same.
 
 **Coefficients of the candidate technologies.** The Workbench's Apply step gives every technology and battery technology of each system (`systems.<name>.technologies` and `battery_technologies`) a `risk_coefficient` list with one value per node of that system, in node order: \(\rho_{g,n} = 1 - U_{g,n}\) of RISK-17b with the hazard intensities at the centroid of node \(n\), which the Workbench queries for every node. The component type of a battery technology is `battery`; a generation technology takes the type of its fuel, the rule of the existing generators. The value does not need an element of that type at the node. A node without a centroid or without hazard data keeps 1.0. The values are written into the project's configuration, which the project file saves; the configuration converter expands them from nodes to buses, and the units the master builds inherit the coefficient of their technology. This follows GenX's `Derating_Factor` per resource and zone [**[14]**](../reference/bibliography.md#ref14) and temoatools [**[110]**](../reference/bibliography.md#ref110), which derate the new capacity of a region by the hazard where it is built.
 
@@ -1093,7 +1096,7 @@ risk:
 
 | Function / Class | Mode | Description |
 |----------|------|-------------|
-| `add_capacity_adequacy_constraints!()` (`master_problem.jl`) | Optimization | Applies `risk_coefficient` (RISK-18a) in CAP-1 |
+| `in_service()` (`types.jl`), called by the converters (`bridge/converters.py`) | Optimization | Multiplies a unit's availability by its `risk_coefficient` (RISK-18a) |
 | `CompositeRiskAssessment` | Workbench | Multi-hazard risk assessment with CVaR, minimax regret, copula combination, Monte Carlo propagation, and OAT sensitivity |
 | `evaluate_risk_criteria(profiles, criteria)` | Workbench | ALARP classification of nodes against configurable thresholds |
 | `ResilienceAnalyzer` | Workbench | LOLE, LOLP and EENS by capacity-state enumeration; drop \(\Lambda\) and duration \(E\) per scenario (RISK-22 to RISK-24) |
@@ -1108,9 +1111,9 @@ risk:
 
 | Feature | Status | Notes |
 |---------|--------|-------|
-| [Capacity Expansion](capacity-expansion.md) | Implemented | `risk_coefficient` derates capacity in CAP-1 (RISK-18a) |
+| [Capacity Expansion](capacity-expansion.md) | Implemented | `risk_coefficient` multiplies the units' availability (RISK-18a) |
 | [Stochastic Programming](stochastic-programming.md) | Not implemented | The stochastic master minimizes expected cost; no CVaR (RISK-3) or hazard scenarios |
-| [Operational Dispatch](operational-dispatch.md) | Not implemented | No re-dispatch with damaged capacities |
+| [Operational Dispatch](operational-dispatch.md) | Implemented | `risk_coefficient` multiplies the units' availability (RISK-18a); no re-dispatch with damaged capacities |
 | [Primary Energy](primary-energy.md) | Separate feature | A fuel source disruption window (PE-1b) and scheduled outages are configured directly, not from hazard scenarios |
 
 ---

@@ -215,7 +215,8 @@ def test_myopic_run_logs_digest_and_writes_each_year(tmp_path, caplog):
     from esfex.config.schema import MasterProblemConfig, TemporalConfig
     from esfex.runner import Orchestrator
 
-    sysc = _system("Island", tmp_path).model_copy(update={"max_annual_investment": 1e6})
+    sysc = _system("Island", tmp_path).model_copy(update={
+        "max_annual_investment": 1e6, "planning_reserve": True})
     cfg = _make_esfex_config(
         sysc, simulation_mode="development",
         temporal=TemporalConfig(resolution_hours=24, rolling_horizon_hours=720,

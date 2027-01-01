@@ -3,7 +3,7 @@
 The power balance, the line capacities, the limits of the existing units, the
 line losses and the master's start-up relaxation were built without a name, so
 the master's binding report put them all in one family ``unnamed`` (1.21 M of
-the 1.97 M rows of a Cuba master): it could not say whether a line or a
+the 1.97 M rows of one master): it could not say whether a line or a
 balance bound. Each row now has a name after the constraint catalogue, in
 the master and in the dispatch, which share the functions that build them.
 
@@ -132,6 +132,7 @@ def _config(tmp_path):
 @pytest.fixture(scope="module")
 def solved_master(tmp_path_factory):
     from esfex.bridge.adapters import MasterProblemAdapter
+    from esfex.bridge.julia_setup import get_julia
     from esfex.runner import Orchestrator
 
     tmp_path = tmp_path_factory.mktemp("names")
@@ -139,6 +140,9 @@ def solved_master(tmp_path_factory):
     solve = MasterProblemAdapter.solve
 
     def keep(self, *args, **kwargs):
+        # Every row the master can hold: the line limits that wait for a
+        # flow to pass them (none does here) are written before the solve
+        get_julia().seval("ESFEX.write_waiting_rows!")(self._jl_model)
         seen.append(self)
         return solve(self, *args, **kwargs)
 

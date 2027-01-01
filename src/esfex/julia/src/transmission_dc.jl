@@ -249,6 +249,39 @@ function pair_flow(vars::PowerSystemVariables, i::Int, j::Int, t::Int)
     return e
 end
 
+"""
+    system_net_imports(vars::PowerSystemVariables, system_of::Vector{Int}, n::Int, steps)
+        -> Vector
+
+What each of `n` systems takes from the others less what it sends them over
+`steps` (MW × steps), with `system_of` the system of each bus (0: none): the
+flows of the branches that join buses of two systems. The flow is the one in
+the middle of the branch, so each system bears the loss at its own end and
+the net imports of all the systems add up to zero. An expression per system,
+0 without such a branch; not linear in the AC formulations that are not.
+"""
+function system_net_imports(vars::PowerSystemVariables, system_of::Vector{Int}, n::Int, steps)
+    out = Any[AffExpr(0.0) for _ in 1:n]
+    ac = vars.acopf_vars
+    ends = ac === nothing ? [(ℓ, pair) for (pair, ls) in vars.pair_lines for ℓ in ls] :
+           collect(enumerate(ac.net.ends))
+    ties = sort!([(ℓ, i, j) for (ℓ, (i, j)) in ends if system_of[i] != system_of[j]])
+    isempty(ties) && return out
+    flow = ac === nothing ? vars.power_flow_by_line :
+           acopf_branch_flows(ac.net, ac, parse_acopf_formulation(ac.formulation))
+    linear = Union{Real, VariableRef, AffExpr}
+    for (ℓ, i, j) in ties, (b, sgn) in ((i, -1.0), (j, 1.0))
+        s = system_of[b]
+        s > 0 || continue
+        for t in steps
+            f = flow[ℓ][t]
+            out[s] = out[s] isa AffExpr && f isa linear ?
+                add_to_expression!(out[s], sgn, f) : out[s] + sgn * f
+        end
+    end
+    return out
+end
+
 # Per solver: the parameter that makes a re-solve ignore the previous basis,
 # its value, and the LP method parameter with its simplex values (for which
 # the previous basis is the method's own warm start)
@@ -279,7 +312,7 @@ end
 Solve a model that may have changed since its last solve (another round of the
 line losses or of the SCOPF's contingencies) with the LP method of its first
 solve. Gurobi and CPLEX restart a changed LP from the previous basis with
-simplex, whatever method the user set: on a Cuba master that barrier solves
+simplex, whatever method the user set: on a master that barrier solves
 in 2 minutes, that dual/primal simplex ran 47+ minutes. Unless the user chose
 simplex, the previous basis is ignored for this solve (`lp_warm_start_off`)
 and the parameter is set back afterwards. Other solvers re-solve as they do.
@@ -325,7 +358,7 @@ end
 # Per solver: the parameters of a second attempt at a master solve that
 # ended `retry_worthy`. Gurobi: its own advice, "Consider using the
 # homogeneous algorithm (through parameter 'BarHomogeneous')". HiGHS: its
-# IPX barrier without crossover. On the Cuba 2027 master (representative
+# IPX barrier without crossover. On a one-year master (representative
 # days, 0.9 M rows) HiPO stopped with "no progress" at 1.5 % above the
 # optimum, IPX alone reached it in 24 min, and every variant with crossover
 # or simplex failed after 68-112 min (the dual simplex broke down
@@ -335,7 +368,7 @@ const NUMERICAL_RETRY_PARAMS = Dict{String, Vector{Pair{String, Any}}}(
     "HiGHS" => ["solver" => "ipx", "run_crossover" => "off"],
 )
 
-# The same for a dispatch window. HiGHS: the dual simplex. On Cuba's
+# The same for a dispatch window. HiGHS: the dual simplex. On one case's
 # dispatch windows (48 h, 0.2 M rows) IPX without crossover stalled again in
 # each of the 59 windows it retried, while the dual simplex solved in
 # 10-16 s each of six windows where HiPO had stopped short, two of them with
@@ -354,7 +387,7 @@ dispatch_retry_params(model) = get(DISPATCH_RETRY_PARAMS, JuMP.solver_name(model
 
 Make the model's next solve start cold: HiGHS forgets its last solution and
 basis. HiPO that stops short leaves a basis, and with it HiGHS starts the
-dual simplex of the retry from there without presolve: on Cuba's dispatch
+dual simplex of the retry from there without presolve: on one case's dispatch
 windows (0.19 M rows, 0.02 M after presolve) that retry took 90-565 s,
 against 5-12 s from cold (16 windows), and made the 5-year run take twice as
 long. Other solvers: nothing to do.
@@ -372,10 +405,13 @@ Write `model` to `path` (an `.lp` file) when the LP format holds it, and
 otherwise, for a model with cones (the SOC and QC relaxations), a PSD
 matrix (SDP) or nonlinear constraints (polar AC), to the same name with
 `.mof.json` (MathOptFormat, which holds every constraint JuMP builds and
-which `read_from_file` reads back). Returns the path written.
+which `read_from_file` reads back). Returns the path written. The file holds
+every row: those that wait for a solution to need them go into the model
+first (`write_waiting_rows!`).
 """
 function write_debug_model(model::JuMP.Model, path::AbstractString)
     out = String(path)
+    write_waiting_rows!(model)
     if !lp_format_holds(model)
         out = replace(out, r"\.lp$" => "") * ".mof.json"
     end
@@ -465,11 +501,13 @@ end
 
 The solve neither solved the problem nor proved it infeasible or unbounded:
 it ended in an error (`OTHER_ERROR`: HiGHS's interior point stopped with "no
-progress", model status unknown; `NUMERICAL_ERROR`), or could not tell
-unbounded from infeasible (`INFEASIBLE_OR_UNBOUNDED`).
+progress", model status unknown; `NUMERICAL_ERROR`), short of its tolerances
+(`LOCALLY_SOLVED`: Gurobi's `SUBOPTIMAL`), or could not tell unbounded from
+infeasible (`INFEASIBLE_OR_UNBOUNDED`).
 """
 undecided(model) = termination_status(model) in
-                   (MOI.OTHER_ERROR, MOI.NUMERICAL_ERROR, MOI.INFEASIBLE_OR_UNBOUNDED)
+                   (MOI.OTHER_ERROR, MOI.NUMERICAL_ERROR, MOI.LOCALLY_SOLVED,
+                    MOI.INFEASIBLE_OR_UNBOUNDED)
 
 """
     optimize_falling_back!(model, label)
@@ -488,8 +526,9 @@ with an unknown model status or unable to tell unbounded from infeasible.
 HiGHS's interior point without crossover stops short on small masters whose
 costs span many orders of magnitude (3 of the 249 master solves of this
 package's tests under that method: `OTHER_ERROR`; the retry with IPX alone
-solves two, the dual simplex the third). A model without fallback options,
-or whose solve decided the problem, is left as it is.
+solves two, the dual simplex the third). After Gurobi's barrier comes
+Gurobi's own choice for an LP. A model without fallback options, or whose
+solve decided the problem, is left as it is.
 """
 function optimize_falling_back!(model, label::AbstractString)
     fallback = get(model.ext, :method_fallback, nothing)
@@ -887,7 +926,7 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
             # ``load_shed`` enters the KCL below on the SUPPLY side, so with
             # only its ``>= 0`` declaration it is unbounded above and the
             # solver can use it as a virtual generator: shed far more than a
-            # bus consumes and export the surplus over the network. Japan:
+            # bus consumes and export the surplus over the network. In one case
             # 1 504 MW "shed" at a 33 MW bus, and 66 % of the reported load
             # shedding was this artefact rather than real unserved load, which
             # also displaced real dispatch. The single-bus balance
@@ -895,9 +934,10 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
             # the DC-OPF path — the default for every UC run — did not.
             # Connection buses (bus_df = 0) get the bound at 0, which is the
             # same rule: nothing to leave unserved where there is no load.
-            @constraint(model,
-                vars.load_shed[i, t] <= max(bus_demand, 0.0),
-                base_name = "max_load_shed_dc_b$(i)_t$(t)$(sfx)")
+            # The master has no variable there (`ShedMatrix`).
+            shed = vars.load_shed[i, t]
+            shed isa VariableRef && limit_above!(model, shed, max(bus_demand, 0.0),
+                                                 () -> "max_load_shed_dc_b$(i)_t$(t)$(sfx)")
 
             # Reservoir pump power (demand side — pumping consumes electricity)
             reservoir_pump_term = AffExpr(0.0)
@@ -974,9 +1014,8 @@ function add_dc_constraints!(model, transmission::TransmissionDC,
         for ni in 1:n_node
             # Rooftop curtailment cannot exceed available rooftop generation at node
             if vars.rooftop_curtailment !== nothing && hasproperty(input, :rooftop_generation) && input.rooftop_generation !== nothing
-                @constraint(model,
-                    vars.rooftop_curtailment[ni, t] <= input.rooftop_generation[t, ni],
-                    base_name = "rooftop_curt_limit_dc_n$(ni)_t$(t)$(sfx)")
+                limit_above!(model, vars.rooftop_curtailment[ni, t], input.rooftop_generation[t, ni],
+                             () -> "rooftop_curt_limit_dc_n$(ni)_t$(t)$(sfx)")
             end
 
         end
@@ -1118,6 +1157,11 @@ end
 Add thermal capacity limits for transmission lines (per physical line), scaled
 by scheduled outages. The master passes its investment-augmented capacities in
 `capacity_override`; the dispatch never builds lines.
+
+In a model whose line limits are written on demand (`model.ext[:line_limits]`,
+the master problem), the limits of the branches Kirchhoff's voltage law ties
+(`line_limit_waits`) are kept there instead, for the solve to write those a
+flow passes (`optimize_on_demand!`).
 """
 function add_line_capacity_constraints!(model, transmission::TransmissionDC,
                                         vars::PowerSystemVariables, input;
@@ -1126,6 +1170,12 @@ function add_line_capacity_constraints!(model, transmission::TransmissionDC,
     hours = input.temporal.hours
     pf_by_line = vars.power_flow_by_line
 
+    waiting = get(model.ext, :line_limits, nothing)
+    day = 0
+    if waiting isa LineLimits
+        push!(waiting.suffixes, sfx)
+        day = length(waiting.suffixes)
+    end
     for ℓ in eachindex(transmission.lines)
         # Master: investment-augmented line capacity (AffExpr)
         total_cap = capacity_override !== nothing && haskey(capacity_override, ℓ) ?
@@ -1133,10 +1183,12 @@ function add_line_capacity_constraints!(model, transmission::TransmissionDC,
         for t in 1:hours
             # Bidirectional flow limits per physical line (× outage factor)
             om = branch_outage_factor(input, transmission.line_ids[ℓ], t)
-            @constraint(model, pf_by_line[ℓ][t] <= total_cap * om,
-                        base_name = "line_cap_pos_l$(ℓ)_t$(t)$(sfx)")
-            @constraint(model, pf_by_line[ℓ][t] >= -total_cap * om,
-                        base_name = "line_cap_neg_l$(ℓ)_t$(t)$(sfx)")
+            if waiting isa LineLimits && line_limit_waits(transmission, ℓ, om)
+                push!(get!(Vector{WaitingLimit}, waiting.steps, ℓ),
+                      WaitingLimit(pf_by_line[ℓ][t], total_cap, om, t, day))
+                continue
+            end
+            write_line_limit!(model, pf_by_line[ℓ][t], total_cap, om, ℓ, t, sfx)
         end
     end
 

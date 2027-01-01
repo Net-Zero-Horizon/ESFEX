@@ -8,7 +8,8 @@ energies must be valued over those steps only (prorating the whole window by
 `keep / hours` mixed the overlap hours in).
 """
 
-using JuMP: VariableRef, GenericAffExpr, GenericQuadExpr, name
+using JuMP: Model, VariableRef, AffExpr, GenericAffExpr, GenericQuadExpr, name, backend,
+            objective_function, objective_function_type
 
 """
     CommittedSteps
@@ -38,9 +39,9 @@ N-1 slacks) counts as a variable of that step.
 struct CommittedSteps
     keep::Int
     hours::Int
-    share::Dict{VariableRef, Float64}
-    end_level::Dict{VariableRef, VariableRef}
-    kept_steps::Dict{VariableRef, Vector{VariableRef}}
+    share::ByVariable{Float64}
+    end_level::ByVariable{VariableRef}
+    kept_steps::ByVariable{Vector{VariableRef}}
 end
 
 # Containers of PowerSystemVariables whose last index is the step.
@@ -118,10 +119,10 @@ function _add_step_container!(cs::CommittedSteps, A)
         foreach(x -> _add_step_container!(cs, x), A isa AbstractDict ? values(A) : A)
         return
     end
-    pairs = Tuple{Int, VariableRef}[]
-    _each_indexed((t, v) -> push!(pairs, (t, v)), A)
-    isempty(pairs) && return
-    is_state = maximum(first, pairs) == cs.hours + 1
+    last_step = Ref(typemin(Int))
+    _each_indexed((t, _) -> (last_step[] = max(last_step[], t)), A)
+    last_step[] == typemin(Int) && return
+    is_state = last_step[] == cs.hours + 1
     ends = Dict{Any, VariableRef}()   # level after step `keep`, by series
     if is_state && cs.keep < cs.hours
         _each_indexed_with_key(A) do key, t, v
@@ -167,8 +168,8 @@ block on its own).
 function committed_steps(ps_vars::Union{PowerSystemVariables, Nothing}, hours::Int, keep::Int;
                          pe_vars = nothing, pe_temporal = nothing)
     cs = CommittedSteps(clamp(keep, 1, hours), hours,
-                        Dict{VariableRef, Float64}(), Dict{VariableRef, VariableRef}(),
-                        Dict{VariableRef, Vector{VariableRef}}())
+                        ByVariable{Float64}(), ByVariable{VariableRef}(),
+                        ByVariable{Vector{VariableRef}}())
     if ps_vars !== nothing
         for f in _STEP_INDEXED_PS_FIELDS
             _add_step_container!(cs, getfield(ps_vars, f))
@@ -234,7 +235,7 @@ function _committed_share(cs::CommittedSteps, v::VariableRef)
     return parse(Int, m.captures[1]) <= cs.keep ? 1.0 : 0.0
 end
 
-_committed_var_value(cs::CommittedSteps, v::VariableRef, val = value) =
+_committed_var_value(cs::CommittedSteps, v::VariableRef, val::F = value) where {F} =
     val(get(cs.end_level, v, v))
 
 """
@@ -242,10 +243,11 @@ _committed_var_value(cs::CommittedSteps, v::VariableRef, val = value) =
 
 Value of the solved expression `ex` over the committed steps: each term
 weighted by its variable's share, constants by `keep / hours`. `val` gives a
-variable's value (default: the model's solution); another solution of the
-same variables, such as a re-solved copy's, can be valued with it.
+variable's value (default: the model's solution, asked one variable at a
+time; a [`SolvedValues`](@ref) has them all from one read); another solution
+of the same variables, such as a re-solved copy's, can be valued with it.
 """
-function committed_value(cs::CommittedSteps, ex::GenericAffExpr; val = value)
+function committed_value(cs::CommittedSteps, ex::GenericAffExpr; val::F = value) where {F}
     total = ex.constant * cs.keep / cs.hours
     for (v, c) in ex.terms
         total += c * committed_value(cs, v; val = val)
@@ -253,13 +255,52 @@ function committed_value(cs::CommittedSteps, ex::GenericAffExpr; val = value)
     return total
 end
 
-function committed_value(cs::CommittedSteps, ex::GenericQuadExpr; val = value)
+function committed_value(cs::CommittedSteps, ex::GenericQuadExpr; val::F = value) where {F}
     total = committed_value(cs, ex.aff; val = val)
     for (pair, c) in ex.terms
         total += c * _committed_share(cs, pair.a) *
                  _committed_var_value(cs, pair.a, val) * _committed_var_value(cs, pair.b, val)
     end
     return total
+end
+
+"""
+    committed_objective(cs, model; val = value) -> Float64
+
+The objective of the solved `model` over the committed steps:
+`committed_value(cs, objective_function(model); val = val)`. A linear
+objective is valued from the terms the solver interface holds, in their
+order, without the JuMP expression of them (one dictionary entry per
+variable).
+"""
+function committed_objective(cs::CommittedSteps, model::Model; val::F = value) where {F}
+    f = _linear_objective(model)
+    f === nothing && return committed_value(cs, objective_function(model); val = val)
+    total = f.constant * cs.keep / cs.hours
+    for term in f.terms
+        iszero(term.coefficient) && continue   # the expression holds no such term
+        total += term.coefficient * committed_value(cs, VariableRef(model, term.variable); val = val)
+    end
+    return total
+end
+
+# The objective as the solver interface holds it, when it is linear and no
+# variable comes twice in it: the expression JuMP builds from it then has
+# its terms one by one, in the same order. `nothing` otherwise
+function _linear_objective(model::Model)
+    objective_function_type(model) == AffExpr || return nothing
+    f = MOI.get(backend(model), MOI.ObjectiveFunction{MOI.ScalarAffineFunction{Float64}}())
+    f isa MOI.ScalarAffineFunction{Float64} || return nothing
+    return _once_each(f.terms) ? f : nothing
+end
+
+function _once_each(terms::Vector{MOI.ScalarAffineTerm{Float64}})
+    seen = falses(maximum(t -> t.variable.value, terms; init = 0))
+    for t in terms
+        seen[t.variable.value] && return false
+        seen[t.variable.value] = true
+    end
+    return true
 end
 
 """
@@ -271,21 +312,26 @@ end replaced by the level after step `keep`, the constant by `keep / hours`.
 Its value is `committed_value(cs, ex)`; it lets a constraint cover the
 committed steps only (`add_operating_budget!`).
 """
-function committed_expression(cs::CommittedSteps, ex::GenericAffExpr)
-    out = AffExpr(ex.constant * cs.keep / cs.hours)
+committed_expression(cs::CommittedSteps, ex::GenericAffExpr) =
+    add_committed_expression!(AffExpr(0.0), cs, ex)
+
+# Add `factor` times `committed_expression(cs, ex)` to `out`
+function add_committed_expression!(out::AffExpr, cs::CommittedSteps, ex::GenericAffExpr,
+                                   factor::Float64 = 1.0)
+    add_to_expression!(out, factor * ex.constant * cs.keep / cs.hours)
     for (v, c) in ex.terms
         steps = get(cs.kept_steps, v, nothing)
         if steps !== nothing
-            foreach(s -> add_to_expression!(out, c, s), steps)
+            foreach(s -> add_to_expression!(out, factor * c, s), steps)
             continue
         end
         s = _committed_share(cs, v)
-        s == 0 || add_to_expression!(out, c * s, get(cs.end_level, v, v))
+        s == 0 || add_to_expression!(out, factor * c * s, get(cs.end_level, v, v))
     end
     return out
 end
 
-function committed_value(cs::CommittedSteps, v::VariableRef; val = value)
+function committed_value(cs::CommittedSteps, v::VariableRef; val::F = value) where {F}
     steps = get(cs.kept_steps, v, nothing)
     steps === nothing || return sum(val(s) for s in steps; init = 0.0)
     return _committed_share(cs, v) * _committed_var_value(cs, v, val)

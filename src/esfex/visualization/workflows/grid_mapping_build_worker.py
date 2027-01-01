@@ -3,7 +3,7 @@
 The whole build — node creation → ``build_grid_from_features`` → parameter
 inference → simplification → isolated/dangling cleanup → visual wires → optional
 availability — used to run synchronously on the GUI thread, freezing the Studio
-for tens of minutes on large systems (e.g. all of Japan). This worker runs it on
+for tens of minutes on large systems. This worker runs it on
 a background ``QThread`` so the UI stays responsive and the build is cancellable.
 
 The worker mutates ``model.state`` with the model's per-element signals **blocked
@@ -228,7 +228,7 @@ class GridBuildWorker(QThread):
             # buses but never nodes, so a node whose only bus sat in a dropped
             # fragment is left with NO electrical presence — it cannot connect
             # to the grid, its demand can never be served, and it breaks the
-            # invariant (Japan: 296 nodes vs 289 buses, which silently shifted
+            # invariant (in one case 296 nodes vs 289 buses, which silently shifted
             # 70 % of generation capacity onto the wrong bus and shed 34 % of
             # the load). Prune those nodes so the two stay consistent.
             #

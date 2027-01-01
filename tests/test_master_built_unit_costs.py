@@ -54,10 +54,10 @@ def _file(path, *, two_systems=False):
 
 def test_lookup_resolves_master_built_unit_to_its_technology():
     gens = [{"name": "coal", "fuel_cost": 50.0}]
-    techs = [{"name": "Cuba/Gas CC", "fuel_cost": "[3.0]"}]
+    techs = [{"name": "Mainland/Gas CC", "fuel_cost": "[3.0]"}]
     by_name = fa._index_configs_by_name(gens)
     tech_by_name = fa._index_configs_by_name(techs)
-    cfg = fa._lookup_config("Investment Cuba - Gas CC (1)", by_name, gens, 0,
+    cfg = fa._lookup_config("Investment Mainland - Gas CC (1)", by_name, gens, 0,
                             tech_by_name=tech_by_name, in_service_mw=np.array([7.0]))
     assert cfg["fuel_cost"] == "[3.0]"
     np.testing.assert_array_equal(cfg["rated_power"], [7.0])

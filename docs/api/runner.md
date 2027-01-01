@@ -31,8 +31,8 @@ class Orchestrator:
 | `config` | `ESFEXConfig` | The validated configuration |
 | `output_dir` | `Path` | Output directory (created if needed) |
 | `primary_system` | `SystemConfig` | All systems of `meta_network.systems` merged into one operational (bus-level) system, used for dispatch. Inter-system links become extra transmission lines |
-| `master_system` | `SystemConfig` | The same merged system at node level, used by the master problem |
-| `system_name` | `str` | The system names joined with `_` (for example `IslaJuventud_Cuba`) |
+| `master_system` | `SystemConfig` | The same merged system, used by the master problem: its own copy of the network (`plan_network`), which stays that of the first year |
+| `system_name` | `str` | The system names joined with `_` (for example `Island_Mainland`) |
 | `state` | `Optional[SimulationState]` | Current simulation state (set during `run()`) |
 | `results` | `list[YearResults]` | The years dispatched so far, as `run()` returns them |
 | `master_solution` | `Optional[dict]` | Master problem decisions after `run(master_only=True)` (`investments`, `retirements`, `cumulative_capacities`, `re_targets`, each keyed by year), and `operation`: the master's operation on the days it models, per unit and node, as written to [`master/`](../reference/hdf5-output-schema.md#master) of the results file (`days`, and `years` keyed by year; a stochastic master: `scenarios`; empty under Benders and MGA); `None` otherwise |
@@ -49,11 +49,11 @@ The constructor also loads plugins (`PluginManager.load_all()`), gives them the 
 from esfex import load_config
 from esfex.runner import Orchestrator
 
-config = load_config("isla_juventud.yaml")
+config = load_config("island.yaml")
 orch = Orchestrator(
     config,
     output_dir="./results",
-    config_path=Path("isla_juventud.yaml"),
+    config_path=Path("island.yaml"),
 )
 ```
 
@@ -329,7 +329,7 @@ class YearResults:
 | `bat_capacity_factor` | `Optional[np.ndarray]` | `(bat, node, hour)` | Battery capacity factors |
 | `bat_lcoe` | `Optional[np.ndarray]` | `(bat, node)` | Battery LCOE of the year ($/MWh discharged) |
 | `fuel_for_power` | `Optional[dict]` | `{unit: (node, hour)}` | Fuel burnt by each fuel-coupled unit (fuel units per step), keyed by unit name; `None` without primary energy. Written to `primary_energy/fuel_for_power/` |
-| `technology_selling_prices` | `Optional[dict]` | `{dataset_name: dict}` | Selling-price data per generator, keyed by its HDF5 dataset name (`/` replaced, homonyms suffixed ` (1)`, ` (2)`, ...): `prices_weights`, `total_generation`, `total_revenue`, `average_selling_price`, `technology_type` |
+| `technology_selling_prices` | `Optional[dict]` | `{dataset_name: dict}` | Selling-price data per generator, keyed by its HDF5 dataset name (`/` replaced, homonyms suffixed ` (1)`, ` (2)`, ...): `prices_weights`, `total_generation` (MWh), `total_revenue` ($), `average_selling_price`, `technology_type` |
 
 Formulas: [Results Export § Derived Metrics](../user-guide/results-export.md#derived-metrics).
 
@@ -354,7 +354,7 @@ Formulas: [Results Export § Derived Metrics](../user-guide/results-export.md#de
 | `total_demand` | `float` | `0.0` | Total demand (MWh) |
 | `results_file` | `Optional[str]` | `None` | The HDF5 results file the year is written to |
 | `arrays_released` | `bool` | `False` | `True` once the year's hourly results were dropped from memory (`run()` without `keep_arrays`): they are in `results_file` |
-| `master_re_target` | `float` | `0.0` | RE target the dispatch used this year: the master's path value (both planning modes), capped at what the year's plan can deliver. In a multi-system run the dispatch has a target per system; this is their mean weighted by each system's demand |
+| `master_re_target` | `float` | `0.0` | RE target the dispatch used this year: the master's target of the year (0 in a year without one), capped at what the year's plan can deliver. In a multi-system run the dispatch has a target per system; this is their mean weighted by each system's demand |
 
 ### Cost Breakdown
 

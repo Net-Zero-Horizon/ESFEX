@@ -661,7 +661,7 @@ class ESFEXAPI:
 
         Example
         -------
-        >>> cfg = esfex.load_config("isla_juventud.yaml")
+        >>> cfg = esfex.load_config("island.yaml")
         >>> print(cfg.temporal.num_years)
         """
         from esfex.config.loader import load_config
@@ -713,7 +713,7 @@ class ESFEXAPI:
 
         Example
         -------
-        >>> r = esfex.load_results("results/system_Cuba.h5")
+        >>> r = esfex.load_results("results/system_Mainland.h5")
         >>> print(r["years"])
         >>> gen = r["generation"][2025]  # numpy array
         """
@@ -1228,7 +1228,7 @@ class ESFEXAPI:
   results = esfex.run(cfg, "output/", years=5)
 
   # Load existing results and plot
-  r = esfex.load_results("results/system_Cuba.h5")
+  r = esfex.load_results("results/system_Mainland.h5")
   esfex.plot.generation_mix(r, 2025)
 
   # Batch parameter sweep

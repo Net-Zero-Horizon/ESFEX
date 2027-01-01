@@ -84,7 +84,7 @@ def _init_h5(orch, tmp_path, num_nodes):
 class TestHdf5Writer:
     def test_unit_names_demand_and_bus_pairs(self, tmp_path):
         orch = _create_orchestrator(tmp_path=tmp_path)
-        orch._gen_names = ["Cuba/Gas", "Cuba/Gas", "Solar"]
+        orch._gen_names = ["Mainland/Gas", "Mainland/Gas", "Solar"]
         orch._gen_fuels = ["Gas", "Gas", "Sun"]
         orch._bat_names = ["BESS", "BESS"]
         # 4 buses on 2 nodes: bus pairs must be summed onto node pairs
@@ -101,7 +101,7 @@ class TestHdf5Writer:
             demand=demand,
             power_flow={(1, 2): np.full(H, 5.0), (0, 1): np.full(H, 9.0)},
             technology_selling_prices={
-                "Cuba - Gas": {"prices_weights": np.ones((1, 3)), "total_generation": 1.0,
+                "Mainland - Gas": {"prices_weights": np.ones((1, 3)), "total_generation": 1.0,
                                "total_revenue": 1.0, "average_selling_price": 1.0,
                                "technology_type": "Non-renewable"},
             },
@@ -109,12 +109,12 @@ class TestHdf5Writer:
         orch._append_year_to_hdf5(path, result)
         with h5py.File(path, "r") as f:
             sc = f["detailed_results/year_2025_threshold_0"]
-            assert sorted(sc["generation"]) == ["Cuba - Gas", "Cuba - Gas (1)", "Solar"]
+            assert sorted(sc["generation"]) == ["Mainland - Gas", "Mainland - Gas (1)", "Solar"]
             # Batteries used to crash on a homonym (no dedup)
             assert sorted(sc["battery_soc"]) == ["BESS", "BESS (1)"]
             assert sorted(sc["battery_charge"]) == ["BESS", "BESS (1)"]
             # '/' used to create nested groups
-            assert list(sc["technology_selling_prices"]) == ["Cuba - Gas"]
+            assert list(sc["technology_selling_prices"]) == ["Mainland - Gas"]
             # demand: always [node, step], here with steps > nodes as well
             d = sc["demand"]
             assert d.shape == (2, H) and d.attrs["dimensions"] == "nodes x hours"
@@ -150,8 +150,8 @@ class TestHdf5Writer:
         assert unique_unit_names(["A", "A", "A", "B"]) == ["A", "A (1)", "A (2)", "B"]
         # A rebuilt name list is already unique: the writer keeps it as is.
         orch = _create_orchestrator(tmp_path=tmp_path)
-        names = unique_unit_names(["Cuba/Gas", "Cuba/Gas"])
-        assert orch._h5_unit_names(names) == ["Cuba - Gas", "Cuba - Gas (1)"]
+        names = unique_unit_names(["Mainland/Gas", "Mainland/Gas"])
+        assert orch._h5_unit_names(names) == ["Mainland - Gas", "Mainland - Gas (1)"]
 
     def test_demand_node_major_when_nodes_exceed_steps(self, tmp_path):
         orch = _create_orchestrator(tmp_path=tmp_path)
@@ -168,9 +168,10 @@ class TestHdf5Writer:
 
     def test_inter_system_flows_map_buses_to_nodes(self, tmp_path):
         orch = _create_orchestrator(tmp_path=tmp_path)
-        orch._bus_to_node = [0, 0, 1, 1]
-        mapping = {"A": {"node_offset": 0, "node_count": 1},
-                   "B": {"node_offset": 1, "node_count": 1}}
+        # Bus 4 is a development zone of A: its node comes after B's
+        orch._bus_to_node = [0, 0, 1, 1, 2]
+        mapping = {"A": {"node_offset": 0, "node_count": 1, "nodes": [0, 2]},
+                   "B": {"node_offset": 1, "node_count": 1, "nodes": [1]}}
         path = tmp_path / "sys.h5"
         with h5py.File(path, "w") as f:
             f.create_group("inter_system").create_group("detailed_results")
@@ -179,7 +180,8 @@ class TestHdf5Writer:
                 g.create_group(name)
         result = YearResults(year=2025, objective=0.0, solve_time=0.0, feasible=True,
                              power_flow={(1, 2): np.array([5.0, 6.0]),
-                                         (0, 1): np.array([9.0, 9.0])})
+                                         (0, 1): np.array([9.0, 9.0]),
+                                         (4, 0): np.array([7.0, 7.0])})
         with patch.object(orch, "_build_system_unit_mapping", return_value=mapping):
             orch._append_year_per_system(path, result)
         with h5py.File(path, "r") as f:
@@ -187,6 +189,7 @@ class TestHdf5Writer:
             # Bus 1 (node 0, A) -> bus 2 (node 1, B). Bus indices used to be
             # read as node indices: bus 1 looked like system B, bus 2 like
             # no system, and the flow was lost.
+            # What a zone sends to its own system crosses no border.
             assert list(flows) == ["A_to_B"]
             np.testing.assert_array_equal(flows["A_to_B"][()], [5.0, 6.0])
 
@@ -195,9 +198,9 @@ class TestSellingPriceNames:
     def test_homonyms_kept_apart_and_slash_free(self, tmp_path):
         orch = _create_orchestrator(tmp_path=tmp_path)
         orch._num_nodes = 1
-        orch._gen_names = ["Cuba/Gas", "Cuba/Gas"]
+        orch._gen_names = ["Mainland/Gas", "Mainland/Gas"]
         gens = {f"g{i}": SimpleNamespace(
-            name="Cuba/Gas", type="Non-renewable", rated_power=[10.0], fuel_cost=[1.0],
+            name="Mainland/Gas", type="Non-renewable", rated_power=[10.0], fuel_cost=[1.0],
             fixed_cost=[0.0], maintenance_cost=[0.0], start_up_cost=[0.0], ramp_up=[1.0],
         ) for i in range(2)}
         orch.primary_system = SimpleNamespace(generators=gens, batteries={})
@@ -208,8 +211,8 @@ class TestSellingPriceNames:
         orch._compute_derived_metrics(res)
         tsp = res.technology_selling_prices
         assert tsp is not None
-        assert sorted(tsp) == ["Cuba - Gas", "Cuba - Gas (1)"]
-        assert tsp["Cuba - Gas (1)"]["total_generation"] == 6.0
+        assert sorted(tsp) == ["Mainland - Gas", "Mainland - Gas (1)"]
+        assert tsp["Mainland - Gas (1)"]["total_generation"] == 6.0
 
 
 class TestOperatingCostFixedOM:
@@ -267,5 +270,26 @@ class TestDemandReaders:
         node_step = np.arange(6.0).reshape(3, 2)
         with h5py.File(self._file(tmp_path, node_step.T, new=False), "r") as f:
             sc = f["detailed_results/year_2025_threshold_0"]
-            view = rc._SlicedScenarioView(sc, 1, 3, "B")      # nodes 1-2
+            view = rc._SlicedScenarioView(sc, np.array([1, 2]), "B")
             np.testing.assert_array_equal(rc._demand_node_hours(view), node_step[1:3])
+
+
+@pytest.mark.parametrize("sources, on, stored", [
+    (True, True, True), (True, False, False), (False, True, False)])
+def test_fuel_routes_are_stored_for_runs_with_fuel_flows(tmp_path, sources, on, stored):
+    """The routes are the map's geometry of the fuel flows, which only a run
+    with the fuel model has."""
+    orch = _create_orchestrator(tmp_path=tmp_path)
+    orch.config.enable_primary_energy = on
+    system = orch.primary_system
+    system.fuel_transport_routes = [
+        {"route_id": "r", "from_node": 0, "to_node": 1, "distance_km": 5.0}]
+    system.fuel_entry_points = [{"node": 0}] if sources else []
+    orch._gen_names, orch._bat_names = [], []
+    path = tmp_path / "out.h5"
+    orch._initialize_hdf5(path, num_nodes=2, num_years=1, start_year=2025, end_year=2025)
+    with h5py.File(path, "r") as f:
+        routes = f["system_configuration"].get("fuel_routes")
+        assert (routes is not None) is stored
+        if stored:
+            assert dict(routes["route_0"].attrs)["to_node"] == 1

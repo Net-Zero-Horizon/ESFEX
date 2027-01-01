@@ -4,7 +4,7 @@ Regression guard for the bug where running a project from the GUI silently
 dropped every generator's availability profile: the GUI writes the run config
 to a temp file in ``/tmp`` and the availability paths in the live state are
 absolute, so the old strict ``safe_resolve_under(config_dir, ...)`` rejected
-them as "outside the config directory" — the whole Japan network then fell back
+them as "outside the config directory" — a whole network then fell back
 to constant availability. ``resolve_project_data_file`` accepts absolute paths
 (as demand paths already did) while still refusing ``../`` traversal.
 """

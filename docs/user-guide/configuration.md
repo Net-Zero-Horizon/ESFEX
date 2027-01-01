@@ -116,7 +116,7 @@ solver:
   options: {}        # solver-specific options
 ```
 
-`master_problem.solver_options` (same format) is merged over `options` for the master solves only; the dispatch keeps `options` (see [Large LP Master Problems](solver-guide.md#large-lp-master-problems)). With HiGHS and no LP method set, the monolithic master runs interior point on the augmented system, without crossover, and the dispatch the dual simplex.
+`master_problem.solver_options` (same format) is merged over `options` for the master solves only; the dispatch keeps `options` (see [Large LP Master Problems](solver-guide.md#large-lp-master-problems)). With HiGHS and no LP method set, the monolithic master runs interior point on the augmented system, without crossover, and the dispatch the dual simplex. With Gurobi and no method set, the monolithic master runs barrier without crossover, and the dispatch Gurobi's own choice.
 
 `options` is passed to the JuMP optimizer. For HiGHS, the key `solver_method` selects the LP algorithm (`choose`, `simplex`, `ipm`, `ipx`, `hipo`, `pdlp`). Options that apply to one algorithm only are passed under `choose` and under that algorithm, and dropped with a warning under another one. For example, `simplex_scale_strategy` is dropped with `solver_method: ipm`, and `run_crossover` with `simplex`. `primal_feasibility_tolerance` and `dual_feasibility_tolerance` apply to every method:
 
@@ -161,7 +161,7 @@ master_problem:
   representative_days: 5             # days per year used to check operation
   min_day_separation: 5              # minimum days between representative (and critical) days
   critical_days: 3                   # lowest-renewable days modelled too (0 = none)
-  storage_firm_hours: null           # battery firm hours in the adequacy (null = from data)
+  storage_firm_hours: null           # battery firm hours in the adequacy rule (null = from data)
   investment_zones: 0                # zones of nodes whose candidates are decided together (0 = per node)
   use_tsam: false                    # TSAM clustering instead of representative days
   use_uc_in_dispatch: false          # unit commitment in development-mode dispatch
@@ -178,7 +178,7 @@ master_problem:
     scoring_algorithm: evolving_average  # SPORES capacity_scores: or relative_deployment
 ```
 
-These are the defaults. Planning modes, Benders, TSAM and the RE trajectory are explained in [Master Problem](master-problem.md).
+These are the defaults. Planning modes, Benders, TSAM and the RE targets are explained in [Master Problem](master-problem.md).
 
 ESFEX offers two near-optimal exploration methods. Both share the cost-slack envelope \(Z \leq (1+\varepsilon) C^*\) but differ in how alternatives are produced:
 
@@ -324,7 +324,7 @@ Existing units go under `generators`, keyed by a unit id. Every list has one ent
         bus_id_per_node: {1: bus_3}  # bus of the South node in the example above
 ```
 
-**Required keys.** `type`, `life_time`, `initial_age`, `degradation_rate`, `decommissioning_cost`, `rated_power`, `min_power`, `min_up`, `min_down`, `ramp_up`, `ramp_down`, `eff_at_rated`, `eff_at_min`, `inertia`, `start_up_cost`, `fuel_cost`, `fixed_cost`, `maintenance_cost` and `invest_cost`. A missing one aborts loading with `Failed to load configuration: '<key>'`. `fuel` defaults to `"None"`, `name` to the unit key. Optional keys: `technology`, `reservable`, `Availability` (profile file, see [Availability Profiles](availability-profiles.md)), `frequency_hz`, `current_type`, `bus_id_per_node`, `bus_index`, `in_service_year` ([below](#units-under-construction)) and the reservoir fields below.
+**Required keys.** `type`, `life_time`, `initial_age`, `degradation_rate`, `decommissioning_cost`, `rated_power`, `min_power`, `min_up`, `min_down`, `ramp_up`, `ramp_down`, `eff_at_rated`, `eff_at_min`, `inertia`, `start_up_cost`, `fuel_cost`, `fixed_cost`, `maintenance_cost` and `invest_cost`. A missing one aborts loading with `Failed to load configuration: '<key>'`. `fuel` defaults to `"None"`, `name` to the unit key. Optional keys: `technology`, `reservable` (whether the unit holds reserve, default true; a [variable renewable](../formulation/operational-dispatch.md) holds none whatever the key says, and the Studio, the Grid Builder and the importers write `false` for the sun, wind and ocean units they create), `Availability` (profile file, see [Availability Profiles](availability-profiles.md)), `frequency_hz`, `current_type`, `bus_id_per_node`, `bus_index`, `in_service_year` ([below](#units-under-construction)) and the reservoir fields below.
 
 **Units.** `fixed_cost` is fixed O&M in $ per MW per year, charged on the power in service (rated power, degraded with age; none past `life_time` unless the master extends the unit's life) whether or not the unit runs; each dispatch window pays its share of the year. `maintenance_cost` (variable O&M) is charged per MWh generated. `min_power` is a fraction of rated power (0–1) and ramp limits are fractions of capacity per hour (0 = no limit); with `resolution_hours` > 1 the allowed change per step is `ramp × resolution_hours` (at most the full capacity). The loader clamps values outside these ranges (`min_power` to 0–1, a negative ramp to 0) and names each one in a warning. `decommissioning_cost` and `invest_cost` are per MW. Investment in new capacity is modelled with `technologies`; a generator's `invest_cost` is used to price life extension.
 
@@ -518,7 +518,7 @@ Every [BatteryTechnologyConfig](../reference/config-reference.md#batterytechnolo
         bus_id_per_node: {0: bus_0}
 ```
 
-All keys above except `name`, `type`, `bus_id_per_node`, `ramp_up`, `ramp_down` and `fixed_cost` are required by the loader. Optional: `ramp_up`/`ramp_down` (how fast charge or discharge power may rise or fall, as a fraction of `MaxChargePower`/`MaxDischargePower` per hour; default 0 = no limit), `fixed_cost` ($ per MW of `MaxDischargePower` per year, default 0), `min_duration_hours`/`max_duration_hours` (integers), `spillage`, `reservable` (whether the battery holds reserve, default true), `inter_period_linking` (whether the master carries its level across the TSAM periods, default true; see [TSAM Clustering](master-problem.md#tsam-clustering)), `current_type`, `bus_index`, `throughput_degradation_cost` (cycling cost per MWh discharged, default 0), `discharge_cost_curve`, `risk_coefficient`, `Availability`. As a legacy alternative, a unit can be written as a system-level `bat_<n>` key with `type: Storage`. Generator keys that batteries do not use (`min_power`, `min_up`, `min_down`, `eff_at_rated`, `eff_at_min`, `start_up_cost`, `fuel_cost`) are reported as unknown keys.
+All keys above except `name`, `type`, `bus_id_per_node`, `ramp_up`, `ramp_down` and `fixed_cost` are required by the loader. Optional: `ramp_up`/`ramp_down` (how fast charge or discharge power may rise or fall, as a fraction of `MaxChargePower`/`MaxDischargePower` per hour; default 0 = no limit), `fixed_cost` ($ per MW of `MaxDischargePower` per year, default 0), `min_duration_hours`/`max_duration_hours` (integers), `spillage`, `reservable` (whether the battery holds reserve, default true; it holds it within its stored energy, for the hours of its node's `reserve_duration`), `inter_period_linking` (whether the master carries its level across the TSAM periods, default true; see [TSAM Clustering](master-problem.md#tsam-clustering)), `current_type`, `bus_index`, `throughput_degradation_cost` (cycling cost per MWh discharged, default 0), `discharge_cost_curve`, `risk_coefficient`, `Availability`. As a legacy alternative, a unit can be written as a system-level `bat_<n>` key with `type: Storage`. Generator keys that batteries do not use (`min_power`, `min_up`, `min_down`, `eff_at_rated`, `eff_at_min`, `start_up_cost`, `fuel_cost`) are reported as unknown keys.
 
 **Availability.** An `Availability` file ([Availability Profiles](availability-profiles.md)) multiplies the battery's charge and discharge power each hour, and the power it can offer as reserve, in the dispatch and in the master problem.
 
@@ -573,8 +573,9 @@ Any other key under `penalties` is reported as an unknown key when the configura
       enabled: true
       annual_budget: 1000000.0           # t CO2/year
 
-    TARGET_RE_PENETRATION: 0.8           # final-year RE share
-    MIN_ANNUAL_INCREMENT: 0.01           # bounds on the yearly step of the RE target path
+    TARGET_RE_PENETRATION: 0.8           # RE share asked for in the last planned year
+    # target_re_penetration_by_year: {2030: 0.4, 2050: 0.8}  # targets by year, in its place
+    MIN_ANNUAL_INCREMENT: 0.01           # least yearly growth of the share, up to the target
     MAX_ANNUAL_INCREMENT: 0.1            # also the most the renewable share of demand grows a year
     max_annual_investment: 20000000000.0  # $/year investment budget (master)
     budget_scope: investment             # or total: investment + operation, in the plan and the dispatch
@@ -582,16 +583,20 @@ Any other key under `penalties` is reported as an unknown key when the configura
     discount_rate: 0.05
     life_extension: false                # true: the master may keep units past their life_time
     life_extension_cost_factor: 0.2
+    operating_reserve: true              # false: the system requires no static or dynamic reserve
+    planning_reserve: false              # true: the master requires firm capacity for the peak × reserve_margin
 ```
 
 The uppercase names are legacy aliases written by older Studio versions; the lowercase field names (`target_re_penetration`, ...) work too.
+
+A system has two reserves, each with its switch. `operating_reserve`, on by default, is the static and dynamic reserve its nodes require (`reserve_static`, `reserve_dynamic` and, where the static one is 0, `reserve_static_default_ratio` × the node's demand), held in the dispatch and in the master's days. `planning_reserve`, off by default, is the master's [capacity adequacy](master-problem.md#capacity-adequacy): firm capacity for each node's peak × `reserve_margin`, for a plan that must meet an imposed margin. Switched off, a reserve leaves no row and no variable in the model. Which units hold operating reserve is declared per unit (`reservable`). A battery holds it within the energy it stores: the reserve it adds by discharging must be sustained for the hours of its node's `reserve_duration` (`nodes.reserve_duration`, per node, 1 hour by default), from the level the step's schedule leaves above the battery's minimum; the charge it can cut counts too. `reserve_duration: 0` at a node counts the free power of its batteries whatever they store.
 
 Two separate budgets, each per system:
 
 - `max_annual_investment` caps the overnight investment of each build year in the master; each $ over it costs `penalties.investment_budget_violation` (10 $ by default). With `budget_scope: total` the money the year spends on operation (fuel, maintenance, start-ups, fixed O&M, life extension, decommissioning; no modelling penalty and no CO2 price) counts against the same budget, so a build that lowers the fuel bill by more than its cost makes room in it, and the dispatch of each year operates on what the capital the plan pays that year leaves of the budget, at the same price per $ above it. `max_annual_investment: null` means no budget: the master builds no budget row (writing a huge number instead keeps a row whose bound HiGHS warns about). Older files call it `max_annual_system_cost` (or `MAX_ANNUAL_SYSTEM_COST`); that key is read as `max_annual_investment` and the Studio saves it under the new name.
 - `max_annual_operating_cost` (off unless set) caps the dispatch's fuel, maintenance and fixed O&M over each year. The year's mid-term run spends it over the whole year, and each window may spend what is left less what that run spends after it (with the fuel supply chain on, the windows share it by demand); spending above it costs 1000 $ per $, so fuel the budget cannot pay for becomes unserved energy, and the runner warns for a year that goes over it. Where it is set it is the dispatch's budget, whatever `budget_scope` says. See [COST-1](../formulation/operational-dispatch.md#annual-operating-budget).
 
-There is no `initial_re_penetration` key: the starting RE share is always computed from existing capacity. The RE target is a planning target, used only in `development` runs; `economic_dispatch` and `unit_commitment` runs apply none. How the target path is built is described in [Master Problem](master-problem.md).
+There is no `initial_re_penetration` key: the starting RE share is always computed from existing capacity. The RE target is a planning target, used only in `development` runs; `economic_dispatch` and `unit_commitment` runs apply none. The years that have a target are described in [Master Problem](master-problem.md).
 
 ### Power Flow
 

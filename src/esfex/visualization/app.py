@@ -21,7 +21,7 @@ def _configure_webengine_flags() -> None:
 
     On a headless / GPU-less host QtWebEngine falls back to software rendering,
     where the default tile budget is small — a large network (thousands of map
-    markers and lines, e.g. Hokkaido) blows past it and parts of the map fail to
+    markers and lines) blows past it and parts of the map fail to
     draw. ``--force-gpu-mem-available-mb`` tells Chromium to size its tile budget
     for 2 GB (a ceiling assumption, not an allocation). Must run before the
     QApplication / first QWebEngineView; appends to any existing flags.

@@ -95,22 +95,6 @@ def test_losses_follow_the_power_base(tmp_path):
     assert lost_200 / lost_100 == pytest.approx(0.5, rel=0.1)
 
 
-def test_master_links_carry_the_equivalent_reactance():
-    """Two parallel 0.1 p.u. lines join nodes 0 and 1; the master's link has
-    X = 0.05 (it used 0.01 from the absent fuel distances)."""
-    sysc = _make_system_config(num_nodes=2, generators={})
-    sysc = sysc.model_copy(update={
-        "buses": [BusConfig(bus_id="b0", parent_node=0), BusConfig(bus_id="b1", parent_node=1)],
-        "transmission_lines_geo": [
-            TransmissionLineGeo(line_id=f"L{k}", from_node=0, to_node=1, from_bus=0, to_bus=1,
-                                capacity_mw=100.0, reactance_pu=0.1, resistance_pu=0.01)
-            for k in range(2)]})
-    master, _, _ = Orchestrator._merge_systems(_make_esfex_config(sysc))
-    (link,) = master.transmission_lines_geo
-    assert link.reactance_pu == pytest.approx(0.05)
-    assert link.resistance_pu == pytest.approx(0.005)
-
-
 # ── Per-line reactance_per_km (Studio line form field, was dropped) ──
 
 
@@ -122,7 +106,7 @@ def test_derived_reactance_uses_line_reactance_per_km():
     assert derived_reactance_pu(100.0, 220.0, dc, 100.0, 0.0) == pytest.approx(40.0 / 484.0)
 
 
-def test_line_reactance_per_km_reaches_julia_and_master():
+def test_line_reactance_per_km_reaches_julia():
     from esfex.bridge.converters import convert_network_config
     from esfex.bridge.julia_setup import get_julia
 
@@ -136,13 +120,6 @@ def test_line_reactance_per_km_reaches_julia_and_master():
     jl._net = net
     assert float(jl.seval("_net.transmission_lines[1].reactance_pu")) == pytest.approx(
         12.5 / (110.0**2 / 100.0))
-
-    sysc = sysc.model_copy(update={
-        "buses": [BusConfig(bus_id="b0", parent_node=0), BusConfig(bus_id="b1", parent_node=1)],
-        "transmission_lines_geo": [line]})
-    master, _, _ = Orchestrator._merge_systems(_make_esfex_config(sysc))
-    (link,) = master.transmission_lines_geo
-    assert link.reactance_pu == pytest.approx(12.5 / (110.0**2 / 100.0))
 
 
 def test_studio_line_reactance_per_km_round_trips(tmp_path):

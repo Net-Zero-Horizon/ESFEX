@@ -113,6 +113,27 @@ In the master problem \(I^{tr}_l\) is the line's share of the cumulative investm
 
 Implemented in `add_line_capacity_constraints!()`.
 
+#### Line limits of the master, on demand
+
+A master problem has the two DC-3 constraints of every branch at every step of each day of its years, and in many networks few of them hold a flow back. The monolithic master is built without the DC-3 constraints of the existing AC branches in service, whose flows Kirchhoff's voltage law sets from the injections. `optimize_on_demand!()` solves it, checks the flows of the solution against those limits, writes DC-3 for all the steps of every branch whose flow passes one (by more than \(10^{-4}\) MW plus \(10^{-6}\) of the limit) and solves again until no flow does. This is the method of PowerModels (`solve_opf_branch_power_cuts!`), with a branch's limits written for all its steps at once.
+
+Every round is a whole solve of the plan, so the first one starts with the limits it is likely to need. Before it, `congested_branches()` solves the same plan with two days a year, one representative and one critical, without line losses, and orders the branches by their highest flow relative to its limit. The branches over their limit there and the 15 most loaded after them get their DC-3 constraints before the first solve of the plan. Two days do not tell how high the flows of the whole plan go, but they load the branches in nearly the same order.
+
+The result is the optimum of the model with every limit: the ones left out hold at the solution, and their duals are 0. The plan of two days only decides which limits are written first; a branch it misses costs a round. A model without them is also a relaxation, so if it is infeasible the full one is too.
+
+- A candidate corridor (below 0.1 MW), a DC line and a branch at the steps where it is out of service keep their limits in the model from the start. Nothing else holds their flow, and the limit of a candidate corridor is what makes the master build it.
+- Each round is a whole solve: the solver takes the model again with the new rows. The solver log shows one solve per round, `solver.time_limit` applies to each, and the run's log has one line per round with the number of branches over their limit.
+- With quadratic line losses, each solve of the successive linearisation ([Quadratic Losses](#quadratic-losses)) is one of these: it writes the limits its own solution passes, and they stay in the model for the next solve.
+- With integer variables each round solves the MIP to the solver's `gap`.
+- A plan with fewer than five days a year, or with 15 or fewer branches whose limits wait, has no plan of two days before it and starts without line limits. So does a plan whose two days have no solution, and, with a warning, one whose two days fail (a constraint hook that counts on the days of the whole plan).
+- A round of the retirement by net present value builds the plan again without some units: it starts with the limits the plan before it ended with. The alternatives of MGA solve one model, which keeps its limits. A stochastic plan takes the two days of its base case.
+- The run's log has one line with the time of the plan of two days and the number of branches it gives.
+- Only the limits in use appear in the model by name. The `line_capacity` family of the binding report covers them; the others are not binding.
+- A model file holds every limit: `MasterProblemAdapter.write_lp()` writes the ones left out (`write_waiting_rows!()`) into the model before it writes the file, so a run with `ESFEX_MASTER_DEBUG_LP=1` solves its master with all of them.
+- The dispatch and the Benders decomposition write every DC-3 constraint with the model.
+
+Implemented in `line_limits.jl`.
+
 #### Limits on a group of lines
 
 An operator limits the exchange between two areas below the sum of the ratings of the lines that join them, for stability or for the loss of one of them. Each entry \(k\) of [`transmission_interfaces`](../reference/config-reference.md#transmissioninterfaceconfig) names a set \(\mathcal{L}_k\) of lines and transformers with the direction \(\sigma_{k,l} = \pm 1\) in which each one counts:
@@ -124,7 +145,7 @@ An operator limits the exchange between two areas below the sum of the ratings o
 
 with \(L_k\) = `limit_mw` and \(R_k\) = `reverse_limit_mw`. What the master builds on the group's lines raises both limits by as much, and the dispatch of the following years has the raised ones. The constraints are `interface_max_i{k}_t{t}` and `interface_min_i{k}_t{t}`.
 
-The master of a system with several buses per node has one link per pair of nodes. A group there holds the links its lines are part of. A line between the same two nodes that the group does not name adds its capacity to both limits, and so does a member inside one node, because the master cannot tell their flow apart.
+The master holds the same groups on the same lines and transformers.
 
 - Every `power_flow_mode` has these limits. The AC-OPF modes put them on the active power in the middle of each branch.
 - They bound the flow before any contingency: N-1 and SCOPF check the flow after an outage against the ratings of the lines, not against the group's limit.
@@ -213,13 +234,7 @@ A branch that carries \(f\) MW loses \(r f^2\) MW. `dc_power_flow.loss_model` sa
 
 The loss coefficient of a branch is its per-unit series resistance \(R_l\): `resistance_pu` for lines (0 when not given, i.e. lossless) and the transformer resistance above for transformers.
 
-The master problem's representative days and the Benders subproblems use the same `loss_model` (and, for `pwl`, the same `pwl_loss_tolerance_mw`). Their network has one link per connected node pair (from `nodes_connections`). The link's reactance and resistance are those of the bus-level lines joining the two nodes in parallel, the resistance weighted by how the flow splits between them:
-
-\[
-X^{link}_{ij} = \Big(\sum_k 1/X_k\Big)^{-1}, \qquad R^{link}_{ij} = \sum_{k} R_k \, s_k^2, \qquad s_k = \frac{1/X_k}{\sum_{m} 1/X_m}
-\]
-
-with \(R_k\), \(X_k\) those of each whole line. A node pair with no bus-level lines between them gets a lossless link whose reactance is derived from its `fuel_transport_distances` entry and `voltage_level_kv` (0.01 p.u. without a distance).
+The master problem's representative days and the Benders subproblems use the same `loss_model` (and, for `pwl`, the same `pwl_loss_tolerance_mw`). They run on the same network, with the resistance of each line and transformer.
 
 ### Physical Model
 
@@ -259,7 +274,7 @@ A tangent is linear in the flow, so a line cannot lose more than its flow does, 
 
 **Flows at their step limit.** A flow that ends a solve at its step limit would have gone further. That solve is the optimum within the limits, which may not be that of the model, however well its losses hold: a short step leaves a small miss \(r_l (f - f^0)^2\). Xpress SLP does not take a solution with active step bounds for converged until the objective has stopped changing [**[122]**](../reference/bibliography.md#ref122), and ESFEX follows it, with its default count of iterations: the solves go on until the costs of the last five lie within 0.01 % of their mean. For a unit commitment window the tolerance is the gap its solves ended at, where that is wider.
 
-The solution is a local optimum of the model with losses \(r_l f^2\). In dispatch windows of Cuba, Japan and South Korea it takes 6 to 9 solves; in 18 windows of the last two, the cost is within 0.003 % of that of 14 solves.
+The solution is a local optimum of the model with losses \(r_l f^2\). In dispatch windows of three country-size networks it takes 6 to 9 solves; in 18 windows of two of them, the cost is within 0.003 % of that of 14 solves.
 
 A unit commitment window (a MIP) is solved in the same way. A solve after the first that ends in an error or short of optimal gives way to the solve before it, with a warning. Each `optimize!` starts again from the lossless model, so a model solved again after a change (Benders iterations, MGA, NPV retirement) gives the losses of its new flows. The solves after the first keep the LP method: Gurobi and CPLEX would restart a changed LP with simplex from the previous basis whatever `Method` (`CPXPARAM_LPMethod`) says, so with any method but simplex they ignore that basis (`LPWarmStart = 0`, `CPXPARAM_Advance = 0`, set back afterwards).
 
@@ -461,7 +476,7 @@ The result is the optimum of the model with every constraint: the ones left out 
 - `trans_reserve_duals` and `binding_contingencies` cover the constraints with a dual other than 0.
 - Only the constraints in use appear in the model by name, and a model file written before the solve has none. The solver log shows one solve per round, and `solver.time_limit` applies to each.
 
-In a 48 h unit commitment window of a Cuba case (266 lines) the model has 127,572 rows at the end, 41 of them outage constraints, instead of 3,382,411, with the same objective.
+In a 48 h unit commitment window of a network of 266 lines the model has 127,572 rows at the end, 41 of them outage constraints, instead of 3,382,411, with the same objective.
 
 ### Post-Optimization Contingency Analysis
 

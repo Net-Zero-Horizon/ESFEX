@@ -383,6 +383,10 @@ holds that column once and answers it for any bus. A unit present at many
 buses, or one unit per bus in a system with many buses, would otherwise
 carry buses × steps values per unit for steps values of content.
 
+An availability also holds the unit's share in service at each bus (its
+`risk_coefficient`, [`in_service`](@ref)), and answers its values × that
+share.
+
 - `UnitProfile(matrix)`: one column per bus, as given. A matrix converts to
   this where a profile is expected (the fields of `GeneratorConfig`,
   `BatteryConfig`, `TechnologyConfig`, `BatteryTechnologyConfig`).
@@ -392,14 +396,24 @@ Selecting rows (`profile[rows, :]`) or columns (`profile[:, cols]`) gives a
 `UnitProfile` that still holds a single column once.
 """
 struct UnitProfile <: AbstractMatrix{Float64}
-    data::Matrix{Float64}  # [step × bus], or [step × 1]: the same at every bus
+    # [step × bus]; [step × 1]: the same at every bus; or the distinct columns,
+    # each bus's in `column`
+    data::Matrix{Float64}
     buses::Int
+    share::Vector{Float64}  # factor on every step per bus; empty: 1 at every bus
+    column::Vector{Int}     # the column of `data` of each bus; empty: its own, or the only one
 
-    function UnitProfile(data::Matrix{Float64}, buses::Int)
-        size(data, 2) == buses || size(data, 2) == 1 ||
+    function UnitProfile(data::Matrix{Float64}, buses::Int, share::Vector{Float64} = Float64[],
+                         column::Vector{Int} = Int[])
+        isempty(column) || (length(column) == buses && all(c -> 1 <= c <= size(data, 2), column)) ||
+            throw(DimensionMismatch("a unit profile names one of its columns per bus"))
+        !isempty(column) || size(data, 2) == buses || size(data, 2) == 1 ||
             throw(DimensionMismatch("a unit profile has one column or one per bus: " *
                                     "$(size(data, 2)) columns for $(buses) buses"))
-        return new(data, buses)
+        isempty(share) || length(share) == buses ||
+            throw(DimensionMismatch("a unit profile has one share per bus: " *
+                                    "$(length(share)) shares for $(buses) buses"))
+        return new(data, buses, share, column)
     end
 end
 
@@ -420,21 +434,50 @@ Whether `profile` holds one column for every bus.
 """
 is_uniform(profile::UnitProfile) = size(profile.data, 2) == 1 && profile.buses != 1
 
+# The column of `data` that bus `b` reads
+Base.@propagate_inbounds data_column(profile::UnitProfile, b::Int) =
+    size(profile.data, 2) == 1 ? 1 : isempty(profile.column) ? b : profile.column[b]
+
 Base.size(profile::UnitProfile) = (size(profile.data, 1), profile.buses)
 
 Base.@propagate_inbounds function Base.getindex(profile::UnitProfile, t::Int, b::Int)
     @boundscheck checkbounds(profile, t, b)
-    return @inbounds profile.data[t, size(profile.data, 2) == 1 ? 1 : b]
+    v = @inbounds profile.data[t, data_column(profile, b)]
+    return isempty(profile.share) ? v : v * @inbounds profile.share[b]
 end
 
 Base.getindex(profile::UnitProfile, rows::AbstractVector{<:Integer}, ::Colon) =
-    UnitProfile(profile.data[rows, :], profile.buses)
+    UnitProfile(profile.data[rows, :], profile.buses, profile.share, profile.column)
 
 function Base.getindex(profile::UnitProfile, ::Colon, cols::AbstractVector{<:Integer})
     checkbounds(profile, :, cols)
-    is_uniform(profile) && return UnitProfile(profile.data, length(cols))
-    return UnitProfile(profile.data[:, cols], length(cols))
+    share = isempty(profile.share) ? profile.share : profile.share[cols]
+    is_uniform(profile) && return UnitProfile(profile.data, length(cols), share)
+    isempty(profile.column) || return UnitProfile(profile.data, length(cols), share, profile.column[cols])
+    return UnitProfile(profile.data[:, cols], length(cols), share)
 end
+
+"""
+    in_service(profile::UnitProfile, share) -> UnitProfile
+
+The availability `profile` of a unit whose expected share in service at bus
+`b` is `share[b]` (its `risk_coefficient`): every step × that share. The
+values of `profile` are not copied.
+"""
+in_service(profile::UnitProfile, share::Vector{Float64}) =
+    all(==(1.0), share) ? profile :
+    UnitProfile(profile.data, profile.buses, share, profile.column)
+
+"""
+    share_in_service(availability, b) -> Float64
+
+Availability at bus `b`, in every step, of a unit without a profile (an
+`availability` of 0 rows): its share in service ([`in_service`](@ref)), 1.0
+without one.
+"""
+share_in_service(::AbstractMatrix, b::Int) = 1.0
+share_in_service(availability::UnitProfile, b::Int) =
+    isempty(availability.share) ? 1.0 : availability.share[b]
 
 
 """
@@ -527,7 +570,7 @@ struct GeneratorConfig
     reservoir_spillage_allowed::Bool
     reservoir_invest_cost::Vector{Float64}
     reservoir_invest_max::Vector{Float64}
-    risk_coefficient::Vector{Float64}     # Geographic risk derating per node (0-1)
+    risk_coefficient::Vector{Float64}     # Expected share in service per node (0-1), already in `availability`
     # Mandatory minimum release (MW-eq) per node — ecological / minimum
     # environmental flow. Default 0 is neutral. (Minimum stable generation is
     # already handled by the existing `min_power` field.)
@@ -740,8 +783,8 @@ Reservoir hydro is dispatchable: it holds reserve and counts in generation
 N-1, as a unit that is always online. It has no on/off decision, as in
 GenX and PyPSA-Eur, which commit thermal units only: a hydro unit starts
 and stops in minutes and its water has no marginal cost, so its status
-was a tie the branch and bound could not close (a 48-hour dispatch of the
-Dominican Republic went from 37 s to 590 s with nine such units). The
+was a tie the branch and bound could not close (one 48-hour dispatch
+went from 37 s to 590 s with nine such units). The
 flow it must release at least is the reservoir's `reservoir_min_release`,
 met by generating or spilling (GenX's minimum flow), not `min_power`.
 Mirrored in Python by `esfex.config.schema.is_committed_unit`.
@@ -787,7 +830,7 @@ Battery/storage configuration.
 - `current_type::String`: Current type ("AC" or "DC")
 - `degradation_rate::Vector{Float64}`: Age-based capacity degradation rate per node
 - `throughput_degradation_cost::Vector{Float64}`: Cycling wear cost per MWh discharged
-- `risk_coefficient::Vector{Float64}`: Geographic risk derating per node (0-1)
+- `risk_coefficient::Vector{Float64}`: Expected share in service per node (0-1), already in `availability`
 - `ramp_up::Vector{Float64}`: Fraction of the rated charge/discharge power by
   which charging or discharging may rise per hour (× the step length; 0 = no limit)
 - `ramp_down::Vector{Float64}`: Same for a fall in charging or discharging power
@@ -823,7 +866,7 @@ struct BatteryConfig
     current_type::String  # "AC" or "DC"
     degradation_rate::Vector{Float64}  # Age-based capacity degradation rate per node
     throughput_degradation_cost::Vector{Float64}  # $/MWh discharged — cycling wear cost
-    risk_coefficient::Vector{Float64}  # Geographic risk derating per node (0-1)
+    risk_coefficient::Vector{Float64}  # Expected share in service per node (0-1), already in `availability`
     ramp_up::Vector{Float64}       # fraction of rated power per hour, 0 = no limit
     ramp_down::Vector{Float64}
     fixed_cost::Vector{Float64}    # per MW of discharge power per year
@@ -867,7 +910,9 @@ HDF5): a generator or candidate technology of type "Renewable" (wind, solar,
 hydro, biomass… as the case declares them). Battery discharge never counts,
 as renewable or as generation: a battery may charge from fossil units. The
 RE share is renewable generation over total generation (all generators and
-technologies), so 100 % means no fossil generation.
+technologies) and, for a system linked to others, what it takes from them
+less what it sends (`system_net_imports`). 100 % means no fossil generation
+in a system on its own.
 """
 is_renewable_unit(unit) = unit.type == "Renewable"
 
@@ -875,11 +920,11 @@ is_renewable_unit(unit) = unit.type == "Renewable"
     storage_availability(availability, t, b) -> Float64
 
 Factor on a battery's (or battery technology's) charge and discharge power
-at step `t` and bus `b`: `availability[t, b]`, or 1.0 when the unit has no
-profile (0-row matrix).
+at step `t` and bus `b`: `availability[t, b]`, or its share in service (1.0
+without hazard risk) when the unit has no profile (0-row matrix).
 """
 storage_availability(availability::AbstractMatrix, t::Int, b::Int) =
-    size(availability, 1) == 0 ? 1.0 : availability[t, b]
+    size(availability, 1) == 0 ? share_in_service(availability, b) : availability[t, b]
 
 """
     storage_ramp_limit(ramp, tres, power) -> Union{Nothing, Any}
@@ -944,7 +989,7 @@ struct TechnologyConfig
     frequency_hz::Float64
     current_type::String
     reservable::Bool
-    risk_coefficient::Vector{Float64}  # Geographic risk derating per node (0-1)
+    risk_coefficient::Vector{Float64}  # Expected share in service per node (0-1), already in `availability`
     lead_time::Int  # years of construction before a build enters service
 end
 
@@ -985,7 +1030,7 @@ struct BatteryTechnologyConfig
     spillage::Bool
     current_type::String
     decommissioning_cost::Vector{Float64}
-    risk_coefficient::Vector{Float64}  # Geographic risk derating per node (0-1)
+    risk_coefficient::Vector{Float64}  # Expected share in service per node (0-1), already in `availability`
     # Operating fields of the batteries it builds (see BatteryConfig)
     ramp_up::Vector{Float64}
     ramp_down::Vector{Float64}
@@ -1078,7 +1123,7 @@ end
 System targets and constraints.
 
 # Fields
-- `re_penetration_target::Float64`: RE share target (fraction 0-1 of the total generation that is renewable, `is_renewable_unit`)
+- `re_penetration_target::Float64`: RE share target (fraction 0-1 of the total generation, and of the net imports from other systems, that is renewable, `is_renewable_unit`)
 - `co2_budget::Float64`: CO2 budget (tonnes)
 - `inertia_limit::Float64`: Minimum system inertia (MWs)
 """
@@ -1528,6 +1573,10 @@ struct PowerSystemInput
     # Reserve requirements per bus from config
     reserve_static_requirement::Dict{Int, Float64}
     reserve_dynamic_requirement::Dict{Int, Float64}
+    # Hours for which the reserve a battery holds at each node must have
+    # stored energy behind it (`reserve_duration`); a node without an entry,
+    # 1 hour; 0, no energy required (`battery_upward_reserve!`)
+    reserve_duration::Dict{Int, Float64}
 
     # Configurable parameters (previously hardcoded)
     soc_end_tolerance::Float64              # Battery end-of-horizon SOC tolerance (±fraction)
@@ -1675,6 +1724,7 @@ function PowerSystemInput(;
     # Reserve requirements per bus from config
     reserve_static_requirement::Dict{Int, Float64} = Dict{Int, Float64}(),
     reserve_dynamic_requirement::Dict{Int, Float64} = Dict{Int, Float64}(),
+    reserve_duration::Dict{Int, Float64} = Dict{Int, Float64}(),
     # Configurable parameters (previously hardcoded)
     soc_end_tolerance::Float64 = 0.05,
     cyclic_end_soc::Bool = true,
@@ -1755,6 +1805,7 @@ function PowerSystemInput(;
         co2_budget_violation_penalty,
         reserve_static_requirement,
         reserve_dynamic_requirement,
+        reserve_duration,
         soc_end_tolerance,
         cyclic_end_soc,
         bat_soc_end_min,
@@ -1832,6 +1883,36 @@ struct DCAngleNetwork
 end
 
 """
+    BackedReserve
+
+The upward reserve of one battery, or candidate battery site, at one step:
+
+    c ≤ charge
+    r + discharge ≤ power
+    e_r · r + e_c · c ≤ level
+
+with `r` the discharge it can add, `c` the charge it can cut and `level` the
+stored energy above its lowest allowed one. `held` is `(r, c)` once they are
+in the model.
+"""
+mutable struct BackedReserve
+    power::Union{Float64, AffExpr}
+    discharge::AffExpr
+    charge::AffExpr
+    level::AffExpr
+    e_r::Float64
+    e_c::Float64
+    names::NTuple{5, String}    # r, c, and the rows of the power, the cut and the energy
+    held::Union{Nothing, Tuple{VariableRef, VariableRef}}
+end
+
+"""
+Load shedding [bus × step] of a master's day: a variable at the buses with
+demand, 0.0 at the others, which have nothing to shed.
+"""
+const ShedMatrix = Matrix{Union{VariableRef, Float64}}
+
+"""
     PowerSystemVariables
 
 Container for all JuMP decision variables in the PowerSystem model.
@@ -1891,8 +1972,8 @@ mutable struct PowerSystemVariables
     reserve_static_loss::Any
     reserve_dynamic_loss::Any
 
-    # Load shedding (node × hour)
-    load_shed::Array{VariableRef, 2}
+    # Load shedding (bus × hour)
+    load_shed::Union{Matrix{VariableRef}, ShedMatrix}
 
     # EV variables (node × hour) - optional
     ev_charging::Union{Array{VariableRef, 2}, Nothing}
@@ -1910,7 +1991,7 @@ mutable struct PowerSystemVariables
     balance_constraints::Union{Dict{Tuple{Int,Int}, Any}, Nothing}
 
     # Sectoral load shedding (sector -> node × hour)
-    loss_of_load_sectoral::Union{Dict{String, Matrix{VariableRef}}, Nothing}
+    loss_of_load_sectoral::Union{Dict{String, Matrix{VariableRef}}, Dict{String, ShedMatrix}, Nothing}
 
     # CO2 budget violation slack (t), one per budget group with a budget
     # (group index => variable; see `co2_budget_groups`)
@@ -1956,6 +2037,14 @@ mutable struct PowerSystemVariables
     # Losses per line and hour of the DC power flow (`loss_value`), nothing for
     # a line without; nothing when the flow is lossless or not DC
     line_losses::Union{Vector{Union{Nothing, Vector{LossStep}}}, Nothing}
+
+    # The reserve a battery holds by discharging, with stored energy behind
+    # it (`battery_upward_reserve!`):
+    # (bat, bus) → the lowest state of charge allowed, one value for every
+    # step or one per step 1..hours+1 (`add_battery_constraints!`)
+    bat_soc_floor::Dict{Tuple{Int,Int}, Any}
+    # (bat, bus, step) → its upward reserve, where a reserve rule asked for it
+    bat_reserve::Dict{Tuple{Int,Int,Int}, BackedReserve}
 end
 
 # Constructor with optional fields defaulting to nothing
@@ -1992,7 +2081,9 @@ function PowerSystemVariables(
     gen_seg_output = Dict{Tuple{Int,Int}, Any}(),
     bat_seg_discharge = Dict{Tuple{Int,Int}, Any}(),
     acopf_vars = nothing,
-    line_losses = nothing
+    line_losses = nothing,
+    bat_soc_floor = Dict{Tuple{Int,Int}, Any}(),
+    bat_reserve = Dict{Tuple{Int,Int,Int}, BackedReserve}()
 )
     return PowerSystemVariables(
         gen_output, gen_status, gen_startup, gen_shutdown,
@@ -2023,7 +2114,9 @@ function PowerSystemVariables(
         gen_seg_output,
         bat_seg_discharge,
         acopf_vars,
-        line_losses
+        line_losses,
+        bat_soc_floor,
+        bat_reserve
     )
 end
 
@@ -2775,7 +2868,8 @@ Input configuration for the Master Problem (capacity expansion planning).
 - `target_re_penetration::Float64`: Target RE penetration (final year)
 - `initial_re_penetration::Float64`: Initial RE penetration (first year)
 - `min_re_increment`, `max_re_increment`: RE-3 bounds. The minimum sets a
-  floor `initial + y × min` on the share (`re_required_share`); the maximum
+  floor `initial + y × min` on the share, up to the target
+  (`re_increment_floor`); the maximum
   caps the growth of the renewable generation as a share of demand over the
   previous year's (`add_re_growth_cap!`). With `system_node_ranges`, each
   system's own target and increments (`SystemNodeRange`) replace these three
@@ -2811,7 +2905,7 @@ Input configuration for the Master Problem (capacity expansion planning).
 - `transfer_built::Dict{Tuple{Int,Int},Float64}`: MW each corridor `(i, j)`
   (master buses, either order) gained in earlier years of a myopic run; the
   year's master may add at most `transference_invest_max` minus it
-  (`transfer_invest_room`). Empty in perfect foresight.
+  (`corridor_invest_room`). Empty in perfect foresight.
 - `investment_zones::Vector{Vector{Int}}`: investment zones, each the nodes
   (1-based, of the master's network) whose candidates the master decides
   together, as one site per candidate (`candidate_sites`). A node in no
@@ -2844,6 +2938,9 @@ Input configuration for the Master Problem (capacity expansion planning).
   count as firm in the capacity adequacy constraint, which credits it
   min(power, usable energy / hours) (`master_storage_firm_hours`); ≤ 0 =
   derived from the data (`critical_day_plan`)
+- `planning_reserve::Bool`: whether the master has the capacity adequacy
+  rule (`add_capacity_adequacy_constraints!`, with `reserve_margin`); `false`,
+  the default = no adequacy row and no shortfall variable
 
 ## Life Extension
 - `extendable_generators::Vector{Bool}`, `extendable_batteries::Vector{Bool}`:
@@ -2896,7 +2993,8 @@ its own RE policy, as the system's configuration sets it: the target of the
 last year (`target_re_penetration`) and the least and most its share may
 grow a year (`min_annual_increment`, `max_annual_increment`). A policy field
 that is NaN (the four-argument constructor) takes the master input's value
-(`master_systems`).
+(`master_systems`). `extra_buses` are its buses out of the range: those of
+its development zones, which come after the buses of every system.
 """
 struct SystemNodeRange
     name::String
@@ -2906,9 +3004,22 @@ struct SystemNodeRange
     target_re::Float64          # NaN: the input's target_re_penetration
     min_re_increment::Float64   # NaN: the input's min_re_increment
     max_re_increment::Float64   # NaN: the input's max_re_increment
+    extra_buses::Vector{Int}
 end
+SystemNodeRange(name, first_bus, num_buses, initial_re, target_re, min_re_increment,
+                max_re_increment) =
+    SystemNodeRange(name, first_bus, num_buses, initial_re, target_re, min_re_increment,
+                    max_re_increment, Int[])
 SystemNodeRange(name, first_bus, num_buses, initial_re) =
     SystemNodeRange(name, first_bus, num_buses, initial_re, NaN, NaN, NaN)
+
+"""
+    system_buses(system::SystemNodeRange) -> Vector{Int}
+
+The buses of a system: its range and its `extra_buses`.
+"""
+system_buses(system::SystemNodeRange) =
+    [system.first_bus:(system.first_bus + system.num_buses - 1); system.extra_buses]
 
 struct MasterProblemInput
     # Planning horizon
@@ -2995,6 +3106,7 @@ struct MasterProblemInput
     reserve_static_default_ratio::Float64   # Default static reserve as fraction of demand
     reserve_static_requirement::Dict{Int, Float64}  # Per-bus static reserve (MW)
     reserve_dynamic_requirement::Dict{Int, Float64}  # Per-bus dynamic reserve (MW)
+    reserve_duration::Dict{Int, Float64}    # Per-node hours of stored energy behind a battery's reserve (no entry: 1)
     dynamic_reserve_contribution::Float64   # Fraction of rated_power for dynamic reserve
     loss_of_reserve_static::Float64         # Penalty $/MW for unmet static reserve
     loss_of_reserve_dynamic::Float64        # Penalty $/MW for unmet dynamic reserve
@@ -3075,7 +3187,7 @@ struct MasterProblemInput
     fuel_price_growth::Dict{String, Float64}
     fuel_price_base_year::Int
     # MW each transmission corridor (bus pair) gained in earlier years of a
-    # myopic run, taken off its transference_invest_max (transfer_invest_room)
+    # myopic run, taken off its transference_invest_max (corridor_invest_room)
     transfer_built::Dict{Tuple{Int,Int}, Float64}
     # Investment zones: sets of nodes whose candidates are decided together
     # (candidate_sites)
@@ -3093,6 +3205,11 @@ struct MasterProblemInput
 
     # What each system of a merged run sets for itself, per node
     node_data::NodeData
+
+    # The master requires firm capacity for each node's peak × reserve_margin
+    # (add_capacity_adequacy_constraints!). false: no adequacy rows, no
+    # shortfall variables (the system's `planning_reserve`)
+    planning_reserve::Bool
 end
 
 # Constructor with defaults
@@ -3142,6 +3259,7 @@ function MasterProblemInput(;
     reserve_static_default_ratio::Float64 = 0.15,
     reserve_static_requirement::Dict{Int, Float64} = Dict{Int, Float64}(),
     reserve_dynamic_requirement::Dict{Int, Float64} = Dict{Int, Float64}(),
+    reserve_duration::Dict{Int, Float64} = Dict{Int, Float64}(),
     dynamic_reserve_contribution::Float64 = 0.5,
     loss_of_reserve_static::Float64 = 1.0e4,
     loss_of_reserve_dynamic::Float64 = 1.0e4,
@@ -3184,7 +3302,8 @@ function MasterProblemInput(;
     method_fallback::Dict{String, Any} = Dict{String, Any}(),
     years_before::Int = 0,
     budget_left_before::Vector{Float64} = Float64[],
-    node_data::NodeData = NodeData()
+    node_data::NodeData = NodeData(),
+    planning_reserve::Bool = false
 )
     return MasterProblemInput(
         years, base_year,
@@ -3209,6 +3328,7 @@ function MasterProblemInput(;
         hours_per_year,
         reserve_static_default_ratio,
         reserve_static_requirement, reserve_dynamic_requirement,
+        reserve_duration,
         dynamic_reserve_contribution,
         loss_of_reserve_static, loss_of_reserve_dynamic,
         inertia_limit, loss_of_inertia_penalty,
@@ -3223,7 +3343,8 @@ function MasterProblemInput(;
         critical_days, critical_day_offsets, rep_day_weights, storage_firm_hours,
         gen_outage_factors, bat_outage_factors,
         fuel_price_growth, fuel_price_base_year, transfer_built, investment_zones,
-        method_fallback, years_before, budget_left_before, node_data
+        method_fallback, years_before, budget_left_before, node_data,
+        planning_reserve
     )
 end
 
@@ -3304,7 +3425,7 @@ Container for Master Problem decision variables.
   demand (`define_re_share!`; in the Benders master the value it gives the
   representative days), the link from one year to the next year's growth
   cap (`add_re_growth_cap!`). NOT the RE share, which is renewable over
-  total generation (`master_re_shares`); no upper bound
+  total generation and net imports (`master_re_shares`); no upper bound
 
 # Operational Variables (per representative day)
 - `operational_subproblems`: Dict mapping (year, day) to PowerSystem models

@@ -8,7 +8,7 @@ Usage::
     config = launch_studio()
 
     # Edit an existing YAML configuration
-    config = launch_studio("configs/cuba_system.yaml")
+    config = launch_studio("configs/my_system.yaml")
 """
 
 from __future__ import annotations

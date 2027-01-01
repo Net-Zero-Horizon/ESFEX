@@ -363,7 +363,7 @@ def test_transformer_edge_same_substation():
 def test_transformer_across_nodes_is_drawn():
     # A transformer between buses in different nodes joins them in the
     # diagram too: dropping it cut the network wherever a node boundary
-    # crosses a substation (Cuba's reduced case lost 10 of 38).
+    # crosses a substation (one reduced case lost 10 of 38).
     state = _state_two_nodes()  # b0@node0, b1@node1
     state.transformers = [GuiTransformer(
         name="T", from_bus="b0", to_bus="b1", rated_power_mva=100.0)]

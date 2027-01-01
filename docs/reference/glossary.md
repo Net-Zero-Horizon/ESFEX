@@ -203,9 +203,6 @@
 **SPORES (Spatially-explicit Practically Optimal Results Exploration)**
 :   A method for generating diverse near-optimal alternatives in energy system models, introduced by Lombardi et al. (2020) [**[7]**](bibliography.md#ref7) for the Calliope framework. Each SPORES alternative minimises every build weighted by a score computed from the plans before it, under the same cost-slack constraint \(Z \leq (1+\varepsilon) C^*\) as [MGA](#m); refined by Lombardi, Pickering and Pfenninger (2023) [**[111]**](bibliography.md#ref111). In ESFEX it is the objective `capacity_scores`, computed as Calliope 0.7 does, which gives `num_alternatives` alternatives; `min_total_build` (smallest portfolio) and `hsj_diversity` (the MGA step) can be added to the same sweep, one alternative each. Configuration: `master_problem.mga.method = "spores"`, `objectives = [...]`, `num_alternatives`, `scoring_algorithm`.
 
-**Sysimage**
-:   Precompiled Julia system image (`.so`/`.dll`) bundling ESFEX Julia code and dependencies. Eliminates JIT compilation overhead, reducing startup from minutes to seconds. Created with `PackageCompiler.jl`.
-
 ---
 
 ## U

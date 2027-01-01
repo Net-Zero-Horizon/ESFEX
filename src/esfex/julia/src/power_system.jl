@@ -113,8 +113,14 @@ Create and return a JuMP model with variables for the power system optimization.
 Returns a tuple (model, vars) where:
 - model: JuMP Model ready for optimization
 - vars: PowerSystemVariables containing all decision variables
+
+With `battery_reserve_on_demand` (default) an economic dispatch counts the
+batteries' reserve by their power, and within their stored energy when a solve
+lacks it (`battery_reserve.jl`); `false` writes the energy with the model. The
+optimum is the same.
 """
-function create_power_system(input::PowerSystemInput; custom_constraints=nothing)
+function create_power_system(input::PowerSystemInput; custom_constraints=nothing,
+                             battery_reserve_on_demand::Bool = true)
 
     t_total = time()
     t0 = time()
@@ -130,6 +136,16 @@ function create_power_system(input::PowerSystemInput; custom_constraints=nothing
     )
     model = solver_model(optimizer;
                          add_bridges = needs_bridges(input.solver_name, input.power_flow_mode))
+    # A limit on one variable is its bound, and a ramp that limits nothing
+    # has no row (`limits_as_bounds`)
+    model.ext[:limits_as_bounds] = true
+    # The energy behind the batteries' reserve waits for a solution to lack it
+    # (battery_reserve.jl). Unit commitment has them from the start: a second
+    # MIP takes longer than the rows it leaves out. The AC formulations have
+    # solve loops of their own
+    battery_reserve_on_demand && input.mode != "unit_commitment" &&
+        !needs_bridges(input.solver_name, input.power_flow_mode) &&
+        (model.ext[:battery_reserves] = BatteryReserves())
     t_optimizer = time() - t0
 
     # Build variables
@@ -177,9 +193,11 @@ function create_power_system(input::PowerSystemInput; custom_constraints=nothing
     add_curtailment_constraints!(model, vars, input)
     t_curtailment = time() - t0
 
-    # Add policy constraints
+    # Add policy constraints. The RE target of a system of several counts what
+    # it takes from the others: its row waits for the flows
     t0 = time()
-    add_renewable_constraint!(model, vars, input)
+    several_systems = length(re_target_groups(input)) > 1
+    several_systems || add_renewable_constraint!(model, vars, input)
     add_co2_emissions_definition!(model, vars, input)  # CO2 emissions per node and step (expressions)
     add_co2_constraint!(model, vars, input)
     t_policy = time() - t0
@@ -216,6 +234,7 @@ function create_power_system(input::PowerSystemInput; custom_constraints=nothing
         add_converter_constraints!(model, vars, input)
         add_demand_constraints!(model, vars, input)
     end
+    several_systems && add_renewable_constraint!(model, vars, input)
     t_power_flow = time() - t0
 
     # Converter variables exist now (every power-flow path above creates them)
@@ -712,7 +731,7 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     # Load shedding penalty (VOLL × MWh) — node-level
     #
     # With a sectoral decomposition, the sectors' shed is priced at
-    # VOLL × criticality below (cuba.yaml: medium=10, high=100,
+    # VOLL × criticality below (e.g. medium=10, high=100,
     # critical=1000); only the unclassified remainder
     # (load_shed − Σ sectoral shed, see add_sectoral_demand_constraints!)
     # is priced here, at VOLL × the node's demand-weighted mean criticality
@@ -756,7 +775,7 @@ function build_objective!(model, vars::PowerSystemVariables, input::PowerSystemI
     # 40–65% annual curtailment vs the configured 5% ratio, despite every day
     # having an identical solar profile (so master and operational should
     # agree). Until that disconnect is root-caused, expose the configured
-    # `curtailment_cost` ($/MWh, ~$20 in cuba.yaml) directly in the operational
+    # `curtailment_cost` ($/MWh) directly in the operational
     # objective so the LP and the master (via NPV) trade curtailment against
     # storage capex on an explicit economic basis.
     # Priced per node, at its system's price: curtailment and the static and
@@ -1234,10 +1253,8 @@ function add_demand_constraints!(model, vars::PowerSystemVariables, input;
         for ni in 1:n_node
             # Rooftop curtailment cannot exceed available rooftop generation at node
             if vars.rooftop_curtailment !== nothing && hasproperty(input, :rooftop_generation) && input.rooftop_generation !== nothing
-                @constraint(model,
-                    vars.rooftop_curtailment[ni, t] <= input.rooftop_generation[t, ni],
-                    base_name = "rooftop_curt_limit_n$(ni)_t$(t)$(sfx)"
-                )
+                limit_above!(model, vars.rooftop_curtailment[ni, t], input.rooftop_generation[t, ni],
+                             () -> "rooftop_curt_limit_n$(ni)_t$(t)$(sfx)")
             end
         end
 
@@ -1247,7 +1264,7 @@ function add_demand_constraints!(model, vars::PowerSystemVariables, input;
         # It enters the power balance above on the SUPPLY side, so leaving it
         # unbounded turns it into virtual generation: the solver "sheds" far
         # more than a bus consumes and exports the surplus over the network.
-        # Japan: 1 504 MW shed at a 33 MW bus, and 66 % of the reported
+        # In one case 1 504 MW were shed at a 33 MW bus, and 66 % of the reported
         # load shedding was this artefact rather than real unserved load.
         # Relaxing the VOLL penalty is not a substitute for the bound — an
         # expensive virtual generator is still a virtual generator, and it
@@ -1259,9 +1276,9 @@ function add_demand_constraints!(model, vars::PowerSystemVariables, input;
             is_load_bus = bus_role == "load" || bus_role == "mixed"
             bus_df = is_load_bus ? input.network.buses[b].demand_fraction : 0.0
             bus_demand_t = input.demand[t, ni] * bus_df
-            @constraint(model,
-                vars.load_shed[b, t] <= max(bus_demand_t, 0.0),
-                base_name = "max_load_shed_b$(b)_t$(t)$(sfx)")
+            shed = vars.load_shed[b, t]
+            shed isa VariableRef && limit_above!(model, shed, max(bus_demand_t, 0.0),
+                                                 () -> "max_load_shed_b$(b)_t$(t)$(sfx)")
         end
     end
 end
@@ -1342,8 +1359,8 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
                     # outage (deterministic interruptions). No-op when 1.0, so
                     # dispatchable units are unaffected unless an outage applies.
                     avail = gen.availability[t, b]
-                    @constraint(model, seg_vars[k, t] <= seg_cap * avail,
-                                base_name = "gseg_cap_g$(g)_b$(b)_k$(k)_t$(t)$(sfx)")
+                    limit_above!(model, seg_vars[k, t], seg_cap * avail,
+                                 () -> "gseg_cap_g$(g)_b$(b)_k$(k)_t$(t)$(sfx)")
                 end
             end
 
@@ -1360,9 +1377,8 @@ function add_generator_constraints!(model, vars::PowerSystemVariables, input;
                 # availability caps every generator (see segment note above):
                 # default 1.0, CF for renewables, <1 under a scheduled outage.
                 avail = gen.availability[t, b]
-                @constraint(model,
-                    vars.gen_output[g, b, t] <= total_capacity * avail,
-                    base_name = "gen_max_g$(g)_b$(b)_t$(t)$(sfx)")
+                limit_above!(model, vars.gen_output[g, b, t], total_capacity * avail,
+                             () -> "gen_max_g$(g)_b$(b)_t$(t)$(sfx)")
 
                 # gen_status big-M only for a committed unit (UC dispatch, not
                 # the master). In economic dispatch there is no gen_status: the
@@ -1542,8 +1558,13 @@ stops from up to that level:
     p[t−1] − p[t] ≤ c (R_down (u[t] − v[t]) + S_down w[t] − min_power v[t])
                     + C × availability_drop
 
-Where a step's ramp covers the whole rating nothing is left to limit: the row
-is the first form, without what the unit loses.
+Where a step's ramp covers the whole rating (`R = 1`) nothing is left to
+limit, the output being between 0 and `C × availability`: the row is the
+first form, without what the unit loses, and the dispatch does not write it
+(`limits_as_bounds`; at 2-hour steps that is every ramp row of a plant that
+crosses its range in two hours or less). One case keeps its row there: the
+ramp down from a previous window that left the unit above `C` (the capacity
+fell between two years), which holds the first step up.
 """
 function add_generator_ramp_constraints!(model, vars, input, g::Int, b::Int, capacity,
                                          units::Int, tres)
@@ -1554,11 +1575,14 @@ function add_generator_ramp_constraints!(model, vars, input, g::Int, b::Int, cap
     prev = get(get(input.generator_output_prev, g, Dict{Int,Float64}()), b, NaN)
     u0 = units == 0 ? 0.0 : last(units_before(input, g, b, units))
     u(t) = t == 0 ? u0 : vars.gen_status[g, b, t]
+    lean = limits_as_bounds(model)
     for t in (isnan(prev) ? 2 : 1):input.temporal.hours,
         (rate, up) in ((gen.ramp_up[b], true), (gen.ramp_down[b], false))
 
         rate > 0 || continue
         R = min(1.0, rate * tres)
+        lean && !ramp_can_limit(R, up, t == 1 ? prev : NaN, capacity, avail(max(t - 1, 1)),
+                                avail(t)) && continue
         name = up ? "ramp_up" : "ramp_down"
         before = t == 1 ? prev : p(t - 1)
         change = up ? p(t) - before : before - p(t)
@@ -1580,6 +1604,25 @@ function add_generator_ramp_constraints!(model, vars, input, g::Int, b::Int, cap
             base_name = t == 1 ? "$(name)_seam_g$(g)_b$(b)$(sfx)" :
                                  "$(name)_g$(g)_b$(b)_t$(t)$(sfx)")
     end
+end
+
+"""
+    ramp_can_limit(R, up, prev, capacity, avail_before, avail) -> Bool
+
+Whether a ramp row of share `R` of `capacity` can limit anything. With
+`R < 1` it can. With `R = 1` the row is `change ≤ capacity` and the outputs
+it relates lie between 0 and `capacity × availability`, so it cannot,
+unless an availability is above 1 or, at the seam with the previous window
+(`prev`: its last output, `NaN` away from the seam), the ramp down starts
+above a `capacity` that is a number.
+"""
+function ramp_can_limit(R, up::Bool, prev, capacity, avail_before, avail)
+    R < 1 && return true
+    (avail > 1 || avail_before > 1) && return true
+    isnan(prev) && return false
+    up && return prev < 0
+    c = constant_limit(capacity)
+    return c === nothing || prev > c
 end
 
 """
@@ -1922,6 +1965,8 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
 
                 soc_min_b = bat.soc_min[b]
                 soc_max_b = max(b <= length(bat.soc_max) ? bat.soc_max[b] : 1.0, soc_min_b)
+                # The level a reserve's energy counts from (battery_upward_reserve!)
+                vars.bat_soc_floor[(bi, b)] = soc_min_b * effective_capacity
                 # A period linked to the others starts at the level handed in.
                 # The rest close on themselves (below) at the level that
                 # suits each: soc_initial is the dispatch's
@@ -1933,10 +1978,10 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
 
                 for t in 1:hours
                     avail = storage_availability(bat.availability, t, b)
-                    @constraint(model, vars.bat_charge[bi, b, t] <= effective_max_charge * avail,
-                                base_name = "bat_charge_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
-                    @constraint(model, vars.bat_discharge[bi, b, t] <= effective_max_discharge * avail,
-                                base_name = "bat_discharge_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
+                    limit_above!(model, vars.bat_charge[bi, b, t], effective_max_charge * avail,
+                                 () -> "bat_charge_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
+                    limit_above!(model, vars.bat_discharge[bi, b, t], effective_max_discharge * avail,
+                                 () -> "bat_discharge_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
                     # One converter for both flows, as in the dispatch
                     # (BAT-6); each flow's own limit above stays
                     if charge_ratio > 0 && avail > 0
@@ -1945,11 +1990,11 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                             effective_max_discharge * avail;
                             base_name = "bat_power_bi$(bi)_b$(b)_t$(t)$(sfx)")
                     end
-                    @constraint(model, vars.bat_soc[bi, b, t+1] <= soc_max_b * effective_capacity,
-                                base_name = "bat_soc_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
-                    soc_min_b > 0 && @constraint(model,
-                        vars.bat_soc[bi, b, t+1] >= soc_min_b * effective_capacity,
-                        base_name = "bat_soc_min_bi$(bi)_b$(b)_t$(t)$(sfx)")
+                    limit_above!(model, vars.bat_soc[bi, b, t+1], soc_max_b * effective_capacity,
+                                 () -> "bat_soc_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
+                    soc_min_b > 0 && limit_below!(model,
+                        vars.bat_soc[bi, b, t+1], soc_min_b * effective_capacity,
+                        () -> "bat_soc_min_bi$(bi)_b$(b)_t$(t)$(sfx)")
 
                     # SOC dynamics (simplified: no self-discharge, no spillage in master LP)
                     # bat_charge/bat_discharge are in MW; multiply by tres to get MWh per timestep
@@ -1974,8 +2019,8 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     segs = input.bat_cost_curves[bi][b]
                     seg_vars = vars.bat_seg_discharge[(bi, b)]
                     for k in 1:length(segs), t in 1:hours
-                        @constraint(model, seg_vars[k, t] <= segs[k].fraction * effective_max_discharge,
-                                    base_name = "bseg_cap_bi$(bi)_b$(b)_k$(k)_t$(t)$(sfx)")
+                        limit_above!(model, seg_vars[k, t], segs[k].fraction * effective_max_discharge,
+                                     () -> "bseg_cap_bi$(bi)_b$(b)_k$(k)_t$(t)$(sfx)")
                     end
                 end
 
@@ -2046,12 +2091,14 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     soc_floor[t+1] = min(soc_min_b * capacity,
                         (1 - self_discharge) * soc_floor[t] + η_charge * charge_limit[t] * tres)
                 end
+                # The level a reserve's energy counts from (battery_upward_reserve!)
+                vars.bat_soc_floor[(bi, b)] = soc_floor
 
                 for t in 1:hours
-                    @constraint(model, vars.bat_charge[bi, b, t] <= charge_limit[t],
-                                base_name = "bat_charge_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
-                    @constraint(model, vars.bat_discharge[bi, b, t] <= max_discharge * omask[t],
-                                base_name = "bat_discharge_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
+                    limit_above!(model, vars.bat_charge[bi, b, t], charge_limit[t],
+                                 () -> "bat_charge_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
+                    limit_above!(model, vars.bat_discharge[bi, b, t], max_discharge * omask[t],
+                                 () -> "bat_discharge_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
                     # One converter for both flows (BAT-6); each flow's
                     # own limit above stays (add_shared_power_limit!)
                     if max_charge > 0 && max_discharge > 0 && omask[t] > 0
@@ -2063,10 +2110,10 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
 
                     # SOC limits (BAT-4): the upper one firm, as in the
                     # master, PyPSA and GenX
-                    @constraint(model, vars.bat_soc[bi, b, t+1] >= soc_floor[t+1],
-                                base_name = "bat_soc_min_bi$(bi)_b$(b)_t$(t)$(sfx)")
-                    @constraint(model, vars.bat_soc[bi, b, t+1] <= soc_max_b * capacity,
-                                base_name = "bat_soc_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
+                    limit_below!(model, vars.bat_soc[bi, b, t+1], soc_floor[t+1],
+                                 () -> "bat_soc_min_bi$(bi)_b$(b)_t$(t)$(sfx)")
+                    limit_above!(model, vars.bat_soc[bi, b, t+1], soc_max_b * capacity,
+                                 () -> "bat_soc_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
 
                     # SOC dynamics
                     # bat_charge/bat_discharge are in MW; multiply by tres to get MWh per timestep
@@ -2085,8 +2132,8 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
 
                     # Spillage power limit
                     if vars.bat_spillage !== nothing && bat.spillage && vars.bat_spillage[bi, b, t] !== nothing
-                        @constraint(model, vars.bat_spillage[bi, b, t] <= max_discharge,
-                                    base_name = "bat_spill_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
+                        limit_above!(model, vars.bat_spillage[bi, b, t], max_discharge,
+                                     () -> "bat_spill_max_bi$(bi)_b$(b)_t$(t)$(sfx)")
                     end
                 end
 
@@ -2108,8 +2155,8 @@ function add_battery_constraints!(model, vars::PowerSystemVariables, input;
                     segs = input.bat_cost_curves[bi][b]
                     seg_vars = vars.bat_seg_discharge[(bi, b)]
                     for k in 1:length(segs), t in 1:hours
-                        @constraint(model, seg_vars[k, t] <= segs[k].fraction * max_discharge,
-                                    base_name = "bseg_cap_bi$(bi)_b$(b)_k$(k)_t$(t)$(sfx)")
+                        limit_above!(model, seg_vars[k, t], segs[k].fraction * max_discharge,
+                                     () -> "bseg_cap_bi$(bi)_b$(b)_k$(k)_t$(t)$(sfx)")
                     end
                 end
 
@@ -2286,11 +2333,11 @@ Values of a node × hour container as a dense matrix: a `SparseAxisArray`
 (`curtailment_variables`, `static_reserve_variables`,
 `dynamic_reserve_variables`) has zeros where it has no variable.
 """
-function node_hour_values(A, n_node::Int, hours::Int)
-    A isa JuMP.Containers.SparseAxisArray || return value.(A)
+function node_hour_values(A, n_node::Int, hours::Int, val::F = value) where {F}
+    A isa JuMP.Containers.SparseAxisArray || return val.(A)
     out = zeros(n_node, hours)
     for ((n, t), v) in A.data
-        out[n, t] = value(v)
+        out[n, t] = val(v)
     end
     return out
 end
@@ -2473,20 +2520,18 @@ function add_reservoir_constraints!(model, vars::PowerSystemVariables, input;
 
             for t in 1:hours
                 # Level bounds
-                @constraint(model,
-                    vars.reservoir_level[g, b, t+1] >= min_level_frac * total_res_cap,
-                    base_name = "res_min_level_g$(g)_b$(b)_t$(t)$(sfx)")
-                @constraint(model,
-                    vars.reservoir_level[g, b, t+1] <= max_level_frac * total_res_cap,
-                    base_name = "res_max_level_g$(g)_b$(b)_t$(t)$(sfx)")
+                limit_below!(model, vars.reservoir_level[g, b, t+1], min_level_frac * total_res_cap,
+                             () -> "res_min_level_g$(g)_b$(b)_t$(t)$(sfx)")
+                limit_above!(model, vars.reservoir_level[g, b, t+1], max_level_frac * total_res_cap,
+                             () -> "res_max_level_g$(g)_b$(b)_t$(t)$(sfx)")
 
                 # Inflow (MW-eq for this hour)
                 inflow_t = t <= size(gen.reservoir_inflow, 1) ? gen.reservoir_inflow[t, b] : 0.0
 
                 # Pump term (a pump variable only where there is pump capacity)
                 pump_term = if pump_cap > 0
-                    @constraint(model, vars.reservoir_pump[g, b, t] <= pump_cap,
-                        base_name = "res_pump_limit_g$(g)_b$(b)_t$(t)$(sfx)")
+                    limit_above!(model, vars.reservoir_pump[g, b, t], pump_cap,
+                                 () -> "res_pump_limit_g$(g)_b$(b)_t$(t)$(sfx)")
                     vars.reservoir_pump[g, b, t] * η_pump
                 else
                     AffExpr(0.0)
@@ -2628,9 +2673,11 @@ system, wherever it sits:
     Σ_{n∈S} (reserve_static[n,t] + reserve_dynamic[n,t]) ≤ Σ_{n∈S} headroom[n,t]
     Σ_{n∈S} reserve_dynamic[n,t] ≤ Σ_{n∈S} dynamic_capability[n,t]
 
-Reserve is headroom, not energy: static and dynamic reserve share it (a MW of
-headroom counts once). In unit commitment only committed generators hold
-headroom. Dynamic reserve is further limited to
+Reserve is headroom: static and dynamic reserve share it (a MW of headroom
+counts once). In unit commitment only committed generators hold headroom. A
+battery holds the charge it can cut and the discharge it can add within its
+power and its stored energy for `reserve_duration` hours
+(`battery_upward_reserve!`). Dynamic reserve is further limited to
 `dynamic_reserve_contribution` of the rated power that can respond.
 
 Each node's held reserve is the same share of its requirement across the
@@ -2749,6 +2796,7 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
 
             # Free headroom of reservable dispatchable generators and batteries
             available_reserve = AffExpr(0.0)
+            backed = Tuple{BackedReserve, Float64}[]
             held = AffExpr(0.0)
             for ni in nodes
                 add_to_expression!(held, node_hour_term(vars.reserve_static, ni, t))
@@ -2772,15 +2820,13 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
                             add_to_expression!(available_reserve, -1.0, vars.gen_output[g, b, t])
                         end
                     end
-                    # Battery contribution: discharge headroom + charge that can be cut.
-                    # A battery currently dispatching P_d has (P_d_max - P_d) more to
-                    # give; one currently charging P_c can release P_c by stopping.
+                    # Battery contribution: the charge that can be cut and the
+                    # discharge it can add, within its power and its stored
+                    # energy (battery_upward_reserve!)
                     for bi in bats_at_bus[b]
                         p = bat_power(bi, b, t)
                         p === nothing && continue
-                        add_to_expression!(available_reserve, p)
-                        add_to_expression!(available_reserve, -1.0, vars.bat_discharge[bi, b, t])
-                        add_to_expression!(available_reserve, 1.0, vars.bat_charge[bi, b, t])
+                        battery_upward_reserve!(available_reserve, backed, model, vars, input, bi, b, t, p)
                     end
                     if extra_headroom !== nothing
                         extra = extra_headroom(b, t)
@@ -2792,6 +2838,7 @@ function add_reserve_constraints!(model, vars::PowerSystemVariables, input;
             # Static and dynamic reserve are held in the same free headroom
             c_headroom = @constraint(model, held <= available_reserve,
                 base_name = "reserve_headroom_s$(k)_t$(t)$(sfx)")
+            wait_for_energy!(model, c_headroom, -1.0, backed)
             refs[(k, t)] = (c_headroom, nothing)
 
             # Dynamic reserve: limited to the share of rated power that can respond
@@ -2874,6 +2921,95 @@ function system_node_groups(groups::AbstractVector, n_node::Integer)
     rest = findall(!, seen)
     isempty(rest) || push!(out, rest)
     return out
+end
+
+"""
+    reserve_duration_at(input, node) -> Float64
+
+Hours for which the reserve a battery holds at `node` must have stored energy
+behind it (`reserve_duration`): 1 for a node the input gives no value, or
+when the input has none; 0 asks for no energy.
+"""
+function reserve_duration_at(input, node::Int)::Float64
+    hasproperty(input, :reserve_duration) || return 1.0
+    return max(0.0, Float64(get(input.reserve_duration, node, 1.0)))
+end
+
+"""
+    battery_reserve_energy(τ, Δt, η_c, η_d) -> (per MW of discharge added, per MW of charge cut)
+
+The stored energy (MWh) a battery needs behind each MW of upward reserve it
+holds for `τ` hours in a step of `Δt` hours: `τ / η_d` for the discharge it
+adds; for the charge it cuts, the charge that does not arrive during the
+step, `η_c · min(τ, Δt)`, plus, for the hours past the step, the discharge
+that replaces it, `max(τ − Δt, 0) / η_d`.
+"""
+battery_reserve_energy(τ::Real, Δt::Real, η_c::Real, η_d::Real) =
+    (τ / η_d, η_c * min(τ, Δt) + max(τ - Δt, 0.0) / η_d)
+
+"""
+    battery_upward_reserve!(out, backed, model, vars, input, bi, b, t, p)
+
+Add to the reserve row `out` the upward reserve battery `bi` at bus `b` can
+hold at step `t`, with `p` its discharge power then (`battery_reserve_power`):
+the charge it can cut, `c`, plus the discharge it can add, `r`,
+
+    c[t] + r[t]
+    c[t] ≤ charge[t]
+    r[t] + discharge[t] ≤ p
+    r[t] · τ / η_d + c[t] · (η_c · min(τ, Δt) + max(τ − Δt, 0) / η_d) ≤ soc[t+1] − floor[t+1]
+
+with `τ` the hours the reserve must be sustained at the battery's node
+(`reserve_duration_at`), `η_c` and `η_d` the charge and discharge
+efficiencies, `Δt` the step and `soc[t+1]` the state of charge the step's
+schedule ends at, above its lowest allowed level `floor` (`vars.bat_soc_floor`,
+written by `add_battery_constraints!`). The energy row is what the reserve
+takes from that level when it is called for `τ` hours: the discharge added,
+the charge that no longer arrives during the step and, past the step, where
+no charge is known to be cut, the discharge that replaces it
+(`battery_reserve_energy`). So with `τ ≤ Δt` a battery that only charges
+holds the whole charge it can cut whatever it stores, one that discharges
+holds what its level after the step's discharge sustains, and charging and
+discharging in the same step adds no reserve. With `τ = 0` the reserve is
+power alone, `p − discharge[t] + charge[t]`, and no variable is created.
+
+`r[t]` and `c[t]` (`bat_reserve[bi,b,t]`, `bat_reserve_cut[bi,b,t]`) and their
+rows (`bat_reserve_power_…`, `bat_reserve_cut_…`, `bat_reserve_energy_…`) are
+the battery's `BackedReserve`, one per step in `vars.bat_reserve`: the
+operating reserve and the generation N-1 of a step read the same variables.
+In a model that writes them on demand (`battery_reserve.jl`) the row counts
+the battery's power alone until a solution lacks the energy, and the battery
+joins the row's `backed` units (`wait_for_energy!`).
+"""
+function battery_upward_reserve!(out::AffExpr, backed, model, vars::PowerSystemVariables, input,
+                                 bi::Int, b::Int, t::Int, p)
+    tau = reserve_duration_at(input, input.network.bus_to_node[b])
+    if tau <= 0
+        add_to_expression!(out, p)
+        add_to_expression!(out, -1.0, vars.bat_discharge[bi, b, t])
+        add_to_expression!(out, 1.0, vars.bat_charge[bi, b, t])
+        return
+    end
+    unit = get!(vars.bat_reserve, (bi, b, t)) do
+        haskey(vars.bat_soc_floor, (bi, b)) ||
+            error("Battery $(bi) at bus $(b) holds reserve, but its lowest state of charge " *
+                  "is not known: `add_battery_constraints!` must run before the reserve rules.")
+        floor = vars.bat_soc_floor[(bi, b)]
+        floor_end = floor isa AbstractVector ? floor[t + 1] : floor
+        sfx = name_suffix(input)
+        bat = input.batteries[bi]
+        η_d = bat.discharge_efficiency[b] > 0 ? bat.discharge_efficiency[b] : 1.0
+        η_c = bat.charge_efficiency[b] > 0 ? bat.charge_efficiency[b] : 1.0
+        tres = input.temporal.resolution_hours > 0 ? input.temporal.resolution_hours : 1
+        tag = "bi$(bi)_b$(b)_t$(t)$(sfx)"
+        e_r, e_c = battery_reserve_energy(tau, tres, η_c, η_d)
+        BackedReserve(p isa Real ? Float64(p) : 1.0 * p, 1.0 * vars.bat_discharge[bi, b, t],
+            1.0 * vars.bat_charge[bi, b, t], vars.bat_soc[bi, b, t+1] - floor_end, e_r, e_c,
+            ("bat_reserve[$(bi),$(b),$(t)]$(sfx)", "bat_reserve_cut[$(bi),$(b),$(t)]$(sfx)",
+             "bat_reserve_power_$(tag)", "bat_reserve_cut_$(tag)", "bat_reserve_energy_$(tag)"), nothing)
+    end
+    add_battery_reserve!(out, model, backed, unit)
+    return
 end
 
 """
@@ -2989,9 +3125,11 @@ Add the renewable energy penetration target over the window, one row per
 system with a target (`re_target_groups`: one system, or each system of a
 merged multi-system run with its own target, as in the master):
 
-  system_RE + shortfall >= target * system_generation
+  system_RE + shortfall >= target * (system_generation + net_imports)
 
-over the generators at the system's nodes. With `input.re_target_ranges`
+over the generators at the system's nodes, with what the system takes from
+the others less what it sends them (`system_net_imports`; 0 for a system on
+its own). With `input.re_target_ranges`
 there is a row, with its own shortfall, over each of those stretches of
 steps instead (`re_target_periods`; they may overlap): the year's mid-term
 run, whose model is the whole year, holds the target over the steps of each
@@ -2999,8 +3137,10 @@ rolling window, look-ahead included, as the windows will. So what the
 windows take from its schedule (the reservoir levels, the energy of the RE
 growth cap) leaves no window less renewable energy than its own target row
 asks for. The RE share is renewable
-generation over total generation (`is_renewable_unit`, as every RE share of
-the model): at a 100 % target no fossil unit runs. Battery discharge is
+generation over total generation and net imports (`is_renewable_unit`, as
+every RE share of the model): at a 100 % target no fossil unit of a system on
+its own runs. On its own generation alone, a system came closer to its target
+by importing, whatever the import was made from. Battery discharge is
 neither: batteries may charge from fossil sources, so crediting discharge
 would let storage game the target. The shortfall (`vars.re_target_shortfall`,
 MWh over the window) is a penalised slack so the target can never make the
@@ -3025,13 +3165,19 @@ function add_renewable_constraint!(model, vars::PowerSystemVariables, input)
     tres = input.temporal.resolution_hours > 0 ? input.temporal.resolution_hours : 1
 
     periods = re_target_periods(input)
+    system_of = zeros(Int, input.network.num_buses)
+    for (k, grp) in enumerate(groups), b in eachindex(system_of)
+        b2n[b] in grp.nodes && (system_of[b] = k)
+    end
+    imports = per_system ?
+        [system_net_imports(vars, system_of, length(groups), steps) for steps in periods] : []
     for (k, grp) in enumerate(groups)
         haskey(vars.re_target_shortfall, k) || continue
         in_group = Set(grp.nodes)
         name = per_system ? "re_penetration_target[$(grp.name)]" : "re_penetration_target"
 
         for (p, steps) in enumerate(periods)
-            # The system's RE and total generation over the period
+            # The system's RE and total generation over the period (MWh)
             total_re = AffExpr(0.0)
             total_gen = AffExpr(0.0)
             for g in 1:n_gen
@@ -3048,8 +3194,9 @@ function add_renewable_constraint!(model, vars::PowerSystemVariables, input)
             # NOTE: Battery discharge does NOT count toward RE — batteries may charge
             # from fossil sources, so counting discharge as RE would game the constraint.
 
+            supply = per_system ? total_gen + tres * imports[p][k] : total_gen
             @constraint(model,
-                total_re + vars.re_target_shortfall[k][p] >= grp.target * total_gen,
+                total_re + vars.re_target_shortfall[k][p] >= grp.target * supply,
                 base_name = p == 1 ? name : "$(name)_p$(p)")
         end
     end
@@ -3423,6 +3570,7 @@ function _add_system_gen_n1!(model, vars::PowerSystemVariables, input::PowerSyst
     bat_power = battery_reserve_power(vars, input)
     for t in 1:input.temporal.hours
         cover = AffExpr(0.0)
+        backed = Tuple{BackedReserve, Float64}[]
         for (g, gen) in enumerate(input.generators)
             corrective || gen.reservable || continue
             for b in vars.buses_of_gen[g]
@@ -3457,15 +3605,14 @@ function _add_system_gen_n1!(model, vars::PowerSystemVariables, input::PowerSyst
             in_system(b) || continue
             p = bat_power(bi, b, t)
             p === nothing && continue
-            add_to_expression!(cover, p)
-            add_to_expression!(cover, -1.0, vars.bat_discharge[bi, b, t])
-            add_to_expression!(cover, 1.0, vars.bat_charge[bi, b, t])
+            battery_upward_reserve!(cover, backed, model, vars, input, bi, b, t, p)
         end
         short = @variable(model, lower_bound = 0, base_name = "$(cname)_shortfall_t$(t)")
         need = pct ?
             input.n1_generation_reserve_percentage * sum(input.demand[t, n] for n in nodes) :
             vars.gen_output[g_star, b_star, t]
-        @constraint(model, cover + short >= need, base_name = "$(cname)_t$(t)")
+        row = @constraint(model, cover + short >= need, base_name = "$(cname)_t$(t)")
+        wait_for_energy!(model, row, 1.0, backed)
         add_to_expression!(n1_cost, area_penalty(input, :loss_of_reserve_static,
                                                  input.loss_of_reserve_static, nodes), short)
     end
@@ -3871,22 +4018,33 @@ function add_operating_budget!(model, budget::Real; committed = nothing,
     spend = AffExpr(0.0)
     for (sym, is_energy) in OPERATING_BUDGET_COSTS
         ex = get(ce, sym, nothing)
-        ex === nothing || add_to_expression!(spend, ex, is_energy ? tres : 1.0)
+        ex === nothing && continue
+        share = Float64(is_energy ? tres : 1.0)
+        committed === nothing ? add_to_expression!(spend, ex, share) :
+            add_committed_expression!(spend, committed, ex, share)
     end
     # The spending of every step, for the year's mid-term run
     # (`operating_spend_profile`)
-    model.ext[:operating_budget_spend] = spend
-    committed === nothing || (spend = committed_expression(committed, spend))
+    committed === nothing && (model.ext[:operating_budget_spend] = spend)
     # Named as a variable of step 1, so a committed valuation (CommittedSteps)
     # counts it in full: it is the excess of the committed steps
     excess = @variable(model, lower_bound = 0.0, base_name = "operating_budget_excess_t1")
     @constraint(model, spend - excess <= max(Float64(budget), 0.0),
         base_name = "operating_budget")
     price = max(Float64(penalty), 0.0)
-    set_objective_function(model, objective_function(model) + price * excess)
+    add_to_objective!(model, price, excess)
     ce[:operating_budget_excess] = 1.0 * excess
     ce[:operating_budget_penalty] = price * excess
     return excess
+end
+
+# Add `price` times the new variable `v` to the objective of `model`. A linear
+# objective gains the term where the model holds it: one of a dispatch window
+# has tens of thousands, and reading it and setting it again copies them all
+function add_to_objective!(model, price::Float64, v::VariableRef)
+    objective_function_type(model) == AffExpr ? set_objective_coefficient(model, v, price) :
+        set_objective_function(model, objective_function(model) + price * v)
+    return
 end
 
 """
@@ -3957,63 +4115,70 @@ function add_window_re_cap!(model, vars::PowerSystemVariables, input::PowerSyste
     steps = keep === nothing ? hours : clamp(Int(keep), 1, hours)
     tres = input.temporal.resolution_hours > 0 ? input.temporal.resolution_hours : 1
     b2n = input.network.bus_to_node
-    rows = NamedTuple{(:energy, :over, :steps), Tuple{AffExpr, VariableRef, Vector{AffExpr}}}[]
+    rows = NamedTuple{(:energy, :over, :steps, :tres),
+                      Tuple{AffExpr, VariableRef, Vector{Vector{VariableRef}}, Float64}}[]
     cost = AffExpr(0.0)
+    function price_over!(price, v)
+        add_to_expression!(cost, price, v)
+        add_to_objective!(model, price, v)
+    end
     for (k, cap) in enumerate(caps)
         inside = Set{Int}(Int(n) for n in cap[1])
         price = window_re_cap_penalty(input, inside)
-        # Renewable energy of the system at each step (MWh)
-        per_step = [AffExpr(0.0) for _ in 1:hours]
+        # The renewable output of the system at each step, and its energy (MWh)
+        output = [VariableRef[] for _ in 1:hours]
         for (g, gen) in enumerate(input.generators)
             is_renewable_unit(gen) || continue
             for b in vars.buses_of_gen[g]
                 b2n[b] in inside || continue
                 for t in 1:hours
-                    add_to_expression!(per_step[t], tres, vars.gen_output[g, b, t])
+                    push!(output[t], vars.gen_output[g, b, t])
                 end
             end
         end
-        energy = AffExpr(0.0)
-        for t in 1:steps
-            add_to_expression!(energy, per_step[t])
+        function energy_of(last_step)
+            ex = AffExpr(0.0)
+            for t in 1:last_step, v in output[t]
+                add_to_expression!(ex, tres, v)
+            end
+            return ex
         end
+        energy = energy_of(steps)
         # A slack is named as a variable of the first step of its row, so a
         # committed valuation (CommittedSteps) counts that of the committed
         # steps in full and leaves out that of the look-ahead
         over = @variable(model, lower_bound = 0.0, base_name = "re_growth_cap_over_s$(k)_t1")
         @constraint(model, energy - over <= max(Float64(cap[2]), 0.0),
             base_name = "re_growth_cap_s$(k)")
-        add_to_expression!(cost, price, over)
-        push!(rows, (energy = energy, over = over, steps = per_step))
+        price_over!(price, over)
+        push!(rows, (energy = energy, over = over, steps = output, tres = Float64(tres)))
         window = length(cap) >= 3 ? Float64(cap[3]) : Inf
         if steps < hours && isfinite(window)
             over_ahead = @variable(model, lower_bound = 0.0,
                 base_name = "re_growth_cap_over_s$(k)_t$(steps + 1)")
-            total = AffExpr(0.0)
-            for t in 1:hours
-                add_to_expression!(total, per_step[t])
-            end
             # What the committed steps are over is not counted twice
-            @constraint(model, total - over - over_ahead <= max(window, 0.0),
+            @constraint(model, energy_of(hours) - over - over_ahead <= max(window, 0.0),
                 base_name = "re_growth_cap_ahead_s$(k)")
-            add_to_expression!(cost, price, over_ahead)
+            price_over!(price, over_ahead)
         end
     end
-    set_objective_function(model, objective_function(model) + cost)
     model.ext[:cost_expressions][:re_growth_cap_cost] = cost
     model.ext[:re_growth_cap] = rows
     return rows
 end
 
 """
-    window_re_cap_values(model) -> Vector{Tuple{Float64, Float64}}
+    window_re_cap_values(model; val = value) -> Vector{Tuple{Float64, Float64}}
 
 Per system of `add_window_re_cap!`, in its order: the renewable energy of
 the steps the first row holds (the committed ones) and the part of it above
-their allowance (MWh), in the solved model. Empty without the rows.
+their allowance (MWh), in the solved model. Empty without the rows. `val`
+gives a variable's value (a [`SolvedValues`](@ref) has them all from one
+read).
 """
-window_re_cap_values(model) =
-    [(value(row.energy), value(row.over)) for row in get(model.ext, :re_growth_cap, ())]
+window_re_cap_values(model; val = value) =
+    [(val === value ? value(row.energy) : value(val, row.energy), val(row.over))
+     for row in get(model.ext, :re_growth_cap, ())]
 
 """
     window_re_cap_profile(model) -> Vector{Vector{Float64}}
@@ -4022,8 +4187,12 @@ Per system of `add_window_re_cap!`, in its order: the renewable energy of
 each step (MWh), in the solved model. The year's mid-term run gives the
 windows their part of the cap with it. Empty without the rows.
 """
-window_re_cap_profile(model) =
-    [Float64[value(e) for e in row.steps] for row in get(model.ext, :re_growth_cap, ())]
+function window_re_cap_profile(model)
+    rows = get(model.ext, :re_growth_cap, ())
+    isempty(rows) && return Vector{Float64}[]
+    val = SolvedValues(model)
+    return [Float64[row.tres * sum(val, step; init = 0.0) for step in row.steps] for row in rows]
+end
 
 """
     add_electrolyzer_dispatch_constraints!(model, vars::PowerSystemVariables, input::PowerSystemInput)
@@ -4048,8 +4217,8 @@ function add_electrolyzer_dispatch_constraints!(model, vars::PowerSystemVariable
         for b in 1:size(vars.electrolyzer_power, 2)
             rated = b <= length(config.rated_power) ? config.rated_power[b] : 0.0
             for t in 1:hours
-                @constraint(model, vars.electrolyzer_power[e, b, t] <= rated * avail(e, t),
-                    base_name = "electrolyzer_max$(sfx)_b$(b)_t$(t)")
+                limit_above!(model, vars.electrolyzer_power[e, b, t], rated * avail(e, t),
+                             () -> "electrolyzer_max$(sfx)_b$(b)_t$(t)")
             end
             rated > 0 || continue
             ramp_up = b <= length(config.ramp_up) ? config.ramp_up[b] : 0.0
@@ -4139,28 +4308,26 @@ function add_ev_constraints!(model, vars::PowerSystemVariables, input::PowerSyst
                               - vars.ev_v2g[ni, t] / ev.discharge_efficiency
                               - (ev_demand - vars.ev_loss[ni, t])),
                 base_name = "ev_soc_dynamics_n$(ni)_$(t)")
-            @constraint(model, vars.ev_loss[ni, t] <= ev_demand,
-                base_name = "ev_loss_max_n$(ni)_$(t)")
+            limit_above!(model, vars.ev_loss[ni, t], ev_demand, () -> "ev_loss_max_n$(ni)_$(t)")
 
             # Charging power limit
             max_charge = ev.max_charge_power_kw * ev.num_vehicles[ni] / 1000.0
             max_charge = max(max_charge, ev_demand * 2.0)
-            @constraint(model, vars.ev_charging[ni, t] <= max_charge,
-                base_name = "ev_max_charge_n$(ni)_$(t)")
+            limit_above!(model, vars.ev_charging[ni, t], max_charge,
+                         () -> "ev_max_charge_n$(ni)_$(t)")
 
             # V2G discharge limit
             avail = size(ev.availability_profile, 1) >= t && size(ev.availability_profile, 2) >= ni ?
                 ev.availability_profile[t, ni] : 1.0
             v2g_cap = ev.max_discharge_power_kw * ev.num_vehicles[ni] / 1000.0 * avail
-            @constraint(model, vars.ev_v2g[ni, t] <= v2g_cap,
-                base_name = "ev_max_v2g_n$(ni)_$(t)")
+            limit_above!(model, vars.ev_v2g[ni, t], v2g_cap, () -> "ev_max_v2g_n$(ni)_$(t)")
 
             # SOC bounds
             total_capacity_mwh = ev.battery_capacity_kwh * ev.num_vehicles[ni] / 1000.0
-            @constraint(model, vars.ev_soc[ni, t+1] >= ev.min_soc * total_capacity_mwh,
-                base_name = "ev_soc_min_n$(ni)_$(t)")
-            @constraint(model, vars.ev_soc[ni, t+1] <= ev.max_soc * total_capacity_mwh,
-                base_name = "ev_soc_max_n$(ni)_$(t)")
+            limit_below!(model, vars.ev_soc[ni, t+1], ev.min_soc * total_capacity_mwh,
+                         () -> "ev_soc_min_n$(ni)_$(t)")
+            limit_above!(model, vars.ev_soc[ni, t+1], ev.max_soc * total_capacity_mwh,
+                         () -> "ev_soc_max_n$(ni)_$(t)")
 
             # A vehicle that charges does not discharge: charging and V2G
             # share the fleet's chargers (EV-6)
@@ -4218,6 +4385,7 @@ function _copy_with_optimizer(model, input::PowerSystemInput, what::String)
     set_optimize_hook(new_model, optimize_synced!)
     copy_thermal_limits!(new_model, model, reference_map)
     copy_contingency_limits!(new_model, model, reference_map)
+    copy_battery_reserves!(new_model, model, reference_map)
     return new_model, reference_map
 end
 
@@ -4308,14 +4476,14 @@ The window's cost of N-1 security computed by
 N-1 are both valued over the committed steps, as `extract_solution` values
 the window's objective, instead of the whole window.
 """
-function n1_security_cost(model, committed = nothing)
+function n1_security_cost(model, committed = nothing; val = value)
     cost = Float64(get(model.ext, :n1_security_cost, 0.0))
     resolve = get(model.ext, :n1_security_resolve, nothing)
     (committed === nothing || resolve === nothing) && return cost
     obj = objective_function(model)
     without = committed_value(committed, obj - resolve.free;
                               val = v -> resolve.values[v])
-    return committed_value(committed, obj) - without
+    return committed_value(committed, obj; val = val) - without
 end
 
 """
@@ -4394,14 +4562,18 @@ function price_model(model, input::PowerSystemInput)
 end
 
 # Prices [bus × hour] ($/MWh): the duals of the balance rows. The objective is
-# scaled by the hours of a step, and so are they
+# scaled by the hours of a step, and so are they. The duals of the model
+# itself (`dual`) are read from the solver in one call (`row_duals`)
 function balance_prices(dual_of, vars::PowerSystemVariables, input::PowerSystemInput;
                         con_of = identity)
     prices = zeros(input.network.num_buses, input.temporal.hours)
     vars.balance_constraints === nothing && return prices
     tres = max(1.0, Float64(input.temporal.resolution_hours))
-    for ((b, t), con) in vars.balance_constraints
-        prices[b, t] = dual_of(con_of(con)) / tres
+    at = collect(keys(vars.balance_constraints))
+    rows = [con_of(vars.balance_constraints[bt]) for bt in at]
+    duals = dual_of === dual ? row_duals(rows) : map(dual_of, rows)
+    for (k, (b, t)) in enumerate(at)
+        prices[b, t] = duals[k] / tres
     end
     return prices
 end
@@ -4506,7 +4678,8 @@ function recover_uc_duals_via_copy(
 end
 
 """
-    extract_solution(model, vars::PowerSystemVariables, input::PowerSystemInput) -> PowerSystemResult
+    extract_solution(model, vars::PowerSystemVariables, input::PowerSystemInput;
+                     committed = nothing, solution = nothing) -> PowerSystemResult
 
 Extract solution values from solved model.
 
@@ -4521,13 +4694,18 @@ energy/mass over the window: the rates summed over steps × `resolution_hours`.
 With `committed` (a [`CommittedSteps`](@ref) of a rolling-horizon window),
 the objective, the scalar totals and the cost breakdown cover only the
 window's first `committed.keep` steps; the arrays still span the window.
+`solution` is the [`SolvedValues`](@ref) of the solved model when the caller
+has read it already.
 """
 function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemInput;
-                          committed = nothing)
+                          committed = nothing, solution = nothing)
     status = termination_status(model)
-    obj = !has_values(model) ? NaN :
-        committed === nothing ? objective_value(model) - end_level_cost(model) :
-        committed_value(committed, objective_function(model))
+    solved = has_values(model)
+    # Every variable's value, read from the solver once
+    val = !solved ? value : solution === nothing ? SolvedValues(model) : solution
+    obj = !solved ? NaN :
+        committed === nothing ? objective_value(model) - end_level_cost(model; val = val) :
+        committed_objective(committed, model; val = val)
     solve_t = solve_time(model)
 
     n_gen = length(input.generators)
@@ -4542,11 +4720,11 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
 
     # Extract values (with default for infeasible)
     # SparseAxisArray variables must be manually converted to dense arrays
-    if has_values(model)
+    if solved
         # Generator output — sparse to dense
         gen_out = zeros(n_gen, n_bus, hours)
         for g in 1:n_gen, b in vars.buses_of_gen[g], t in 1:hours
-            gen_out[g, b, t] = value(vars.gen_output[g, b, t])
+            gen_out[g, b, t] = val(vars.gen_output[g, b, t])
         end
 
         # Generator status and startup — sparse to dense. Only committed
@@ -4556,7 +4734,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
             gen_stat = zeros(n_gen, n_bus, hours)
             for g in 1:n_gen, b in committed_buses(input.generators[g], vars.buses_of_gen[g]),
                     t in 1:hours
-                gen_stat[g, b, t] = value(vars.gen_status[g, b, t])
+                gen_stat[g, b, t] = val(vars.gen_status[g, b, t])
             end
         end
 
@@ -4565,7 +4743,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
             gen_start = zeros(n_gen, n_bus, hours)
             for g in 1:n_gen, b in committed_buses(input.generators[g], vars.buses_of_gen[g]),
                     t in 1:hours
-                gen_start[g, b, t] = value(vars.gen_startup[g, b, t])
+                gen_start[g, b, t] = val(vars.gen_startup[g, b, t])
             end
         end
 
@@ -4574,7 +4752,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         if vars.gen_shutdown !== nothing
             gen_shut = zeros(n_gen, n_bus, hours)
             for g in 1:n_gen, b in vars.buses_of_gen[g], t in 1:hours
-                gen_shut[g, b, t] = value(vars.gen_shutdown[g, b, t])
+                gen_shut[g, b, t] = val(vars.gen_shutdown[g, b, t])
             end
         end
 
@@ -4584,12 +4762,12 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         # `total_curt = sum(curt)` below and by the Python
         # `_aggregate_buses_to_nodes(..., "sum")` — recovers the original node
         # value. A plain copy inflates the total by the number of buses per
-        # node (e.g. ~40× for Cuba's 398-bus / 10-node network).
+        # node (e.g. ~40× for a 398-bus / 10-node network).
         buses_per_node = zeros(Int, n_node)
         for b in 1:n_bus
             buses_per_node[b2n[b]] += 1
         end
-        curt_node = node_hour_values(vars.curtailment, n_node, hours)
+        curt_node = node_hour_values(vars.curtailment, n_node, hours, val)
         curt = zeros(n_bus, hours)
         for b in 1:n_bus
             curt[b, :] = curt_node[b2n[b], :] ./ max(buses_per_node[b2n[b]], 1)
@@ -4602,11 +4780,11 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
             b_soc = zeros(n_bat, n_bus, hours + 1)
             for bi in 1:n_bat, b in vars.buses_of_bat[bi]
                 for t in 1:hours
-                    b_charge[bi, b, t] = value(vars.bat_charge[bi, b, t])
-                    b_discharge[bi, b, t] = value(vars.bat_discharge[bi, b, t])
+                    b_charge[bi, b, t] = val(vars.bat_charge[bi, b, t])
+                    b_discharge[bi, b, t] = val(vars.bat_discharge[bi, b, t])
                 end
                 for t in 1:(hours+1)
-                    b_soc[bi, b, t] = value(vars.bat_soc[bi, b, t])
+                    b_soc[bi, b, t] = val(vars.bat_soc[bi, b, t])
                 end
             end
         else
@@ -4616,14 +4794,14 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
         end
 
         # load_shed is per-bus natively (B2 refactor); extract directly.
-        ls = value.(vars.load_shed)
+        ls = val.(vars.load_shed)
         # Expand co2, reserves to bus-level (still node-level vars)
 
         # co2: same distribute-don't-copy treatment as curtailment above —
         # node-level emissions split uniformly across the node's buses so the
         # downstream bus→node sum recovers the true node total (a plain copy
         # would inflate it by buses-per-node).
-        co2_node = vars.co2_emissions !== nothing ? value.(vars.co2_emissions) : zeros(n_node, hours)
+        co2_node = vars.co2_emissions !== nothing ? val.(vars.co2_emissions) : zeros(n_node, hours)
         co2_em = zeros(n_bus, hours)
         for b in 1:n_bus
             co2_em[b, :] = co2_node[b2n[b], :] ./ max(buses_per_node[b2n[b]], 1)
@@ -4631,10 +4809,10 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
 
         v_angle = zeros(n_bus, hours)     # filled from the flows below
 
-        res_static_node = node_hour_values(vars.reserve_static, n_node, hours)
-        res_dynamic_node = node_hour_values(vars.reserve_dynamic, n_node, hours)
-        res_static_loss_node = node_hour_values(vars.reserve_static_loss, n_node, hours)
-        res_dynamic_loss_node = node_hour_values(vars.reserve_dynamic_loss, n_node, hours)
+        res_static_node = node_hour_values(vars.reserve_static, n_node, hours, val)
+        res_dynamic_node = node_hour_values(vars.reserve_dynamic, n_node, hours, val)
+        res_static_loss_node = node_hour_values(vars.reserve_static_loss, n_node, hours, val)
+        res_dynamic_loss_node = node_hour_values(vars.reserve_dynamic_loss, n_node, hours, val)
         res_static = zeros(n_bus, hours)
         res_dynamic = zeros(n_bus, hours)
         res_static_loss = zeros(n_bus, hours)
@@ -4687,11 +4865,11 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     # half of each line's loss at each end, as the bus balances take it
     total_losses = 0.0
     bus_losses = nothing
-    if vars.line_losses !== nothing && has_values(model)
+    if vars.line_losses !== nothing && solved
         bus_losses = zeros(n_bus, hours)
         for ((i, j), lines) in vars.pair_lines, ℓ in lines
             vars.line_losses[ℓ] === nothing && continue
-            lv = loss_value.(vars.line_losses[ℓ])
+            lv = loss_value.(vars.line_losses[ℓ], val)
             @views bus_losses[i, :] .+= 0.5 .* lv
             @views bus_losses[j, :] .+= 0.5 .* lv
         end
@@ -4719,9 +4897,9 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     # variables: their flows and losses come from the voltages
     pf_by_line = nothing
     pair_lines = vars.pair_lines
-    if has_values(model) && vars.power_flow_by_line !== nothing
-        pf_by_line = [value.(pf_var) for pf_var in vars.power_flow_by_line]
-    elseif has_values(model) && vars.acopf_vars !== nothing
+    if solved && vars.power_flow_by_line !== nothing
+        pf_by_line = [val.(pf_var) for pf_var in vars.power_flow_by_line]
+    elseif solved && vars.acopf_vars !== nothing
         ac_lines, pf_by_line, ac_losses = extract_acopf_flows(vars.acopf_vars)
         pair_lines = Dict{Tuple{Int,Int}, Vector{Int}}()
         bus_losses = zeros(n_bus, hours)
@@ -4749,11 +4927,12 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
 
     # Battery spillage
     spillage_out = nothing
-    if has_values(model) && vars.bat_spillage !== nothing
+    if solved && vars.bat_spillage !== nothing
         spillage_out = zeros(n_bat, n_bus, hours)
-        for bi in 1:n_bat, b in 1:n_bus, t in 1:hours
+        # A battery has these variables at its own buses only
+        for bi in 1:n_bat, b in vars.buses_of_bat[bi], t in 1:hours
             if vars.bat_spillage[bi, b, t] !== nothing
-                spillage_out[bi, b, t] = value(vars.bat_spillage[bi, b, t])
+                spillage_out[bi, b, t] = val(vars.bat_spillage[bi, b, t])
             end
         end
     end
@@ -4763,19 +4942,19 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     ev_v2g_out = nothing
     ev_soc_out = nothing
     ev_loss_out = nothing
-    if has_values(model) && vars.ev_charging !== nothing
-        ev_charge_out = value.(vars.ev_charging)
-        ev_v2g_out = value.(vars.ev_v2g)
+    if solved && vars.ev_charging !== nothing
+        ev_charge_out = val.(vars.ev_charging)
+        ev_v2g_out = val.(vars.ev_v2g)
         # ev_soc has hours+1 columns, take first `hours` for consistency
-        ev_soc_full = value.(vars.ev_soc)
+        ev_soc_full = val.(vars.ev_soc)
         ev_soc_out = ev_soc_full[:, 1:hours]
-        ev_loss_out = value.(vars.ev_loss)
+        ev_loss_out = val.(vars.ev_loss)
     end
 
     # Loss of inertia
     loi_out = nothing
-    if has_values(model) && vars.loss_of_inertia !== nothing
-        loi_out = value.(vars.loss_of_inertia)
+    if solved && vars.loss_of_inertia !== nothing
+        loi_out = val.(vars.loss_of_inertia)
     end
 
     # Reservoir hydroelectric results — sparse to dense, zero where a
@@ -4783,7 +4962,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     res_level_out = nothing
     res_spillage_out = nothing
     res_pump_out = nothing
-    if has_values(model) && vars.reservoir_level !== nothing
+    if solved && vars.reservoir_level !== nothing
         res_level_out = zeros(n_gen, n_bus, hours + 1)
         res_spillage_out = zeros(n_gen, n_bus, hours)
         res_pump_out = zeros(n_gen, n_bus, hours)
@@ -4791,7 +4970,7 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
                          (res_spillage_out, vars.reservoir_spillage),
                          (res_pump_out, vars.reservoir_pump))
             for (gbt, x) in v.data
-                out[gbt...] = value(x)
+                out[gbt...] = val(x)
             end
         end
     end
@@ -4816,11 +4995,15 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
             for t in 1:hours
                 names = n_sys == 1 ? ["$(prefix)_t$(t)"] :
                     ["$(prefix)_s$(k)_t$(t)" for k in 1:n_sys]
+                # A row whose batteries' energy was written on demand is
+                # there twice (write_battery_reserves!): its dual is the sum
                 for cname in names
                     try
-                        con = constraint_by_name(model, cname)
-                        if con !== nothing
-                            d = priced(con)
+                        cons = [con for con in (constraint_by_name(model, cname),
+                                                constraint_by_name(model, cname * STORED_ROW))
+                                if con !== nothing]
+                        if !isempty(cons)
+                            d = sum(priced, cons)
                             gen_duals[t] += d
                             if abs(d) > 1e-6 && !(cname in binding_names)
                                 push!(binding_names, cname)
@@ -4857,16 +5040,16 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     end
     # Objective with N-1 minus without, over the committed steps
     # (compute_n1_security_cost!; 0 when not run)
-    n1_cost = n1_security_cost(model, committed)
+    n1_cost = n1_security_cost(model, committed; val = val)
 
     # ── Extract granular cost breakdown ──
     cost_bd = nothing
-    if has_values(model) && haskey(model.ext, :cost_expressions)
+    if solved && haskey(model.ext, :cost_expressions)
         ce = model.ext[:cost_expressions]
         tres = get(model.ext, :temporal_resolution_hours, 1.0)
         _v(sym, is_energy=true) = try
             ex = get(ce, sym, AffExpr(0.0))
-            raw = committed === nothing ? value(ex) : committed_value(committed, ex)
+            raw = committed === nothing ? val(ex) : committed_value(committed, ex; val = val)
             is_energy ? raw * tres : raw
         catch
             0.0
@@ -4925,8 +5108,8 @@ function extract_solution(model, vars::PowerSystemVariables, input::PowerSystemI
     # Electrolyzers: power drawn and hydrogen produced (electrolyzer × bus × hour)
     elz_power_out = nothing
     elz_h2_out = nothing
-    if has_values(model) && vars.electrolyzer_power !== nothing
-        elz_power_out = value.(vars.electrolyzer_power)
+    if solved && vars.electrolyzer_power !== nothing
+        elz_power_out = val.(vars.electrolyzer_power)
         elz_h2_out = zeros(size(elz_power_out))
         for (e, ec) in enumerate(input.electrolyzers), b in 1:size(elz_power_out, 2)
             b <= length(ec.eff_at_rated) || continue

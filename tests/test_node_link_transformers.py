@@ -1,18 +1,6 @@
-"""A transformer whose ends sit in two nodes joins them in the master.
+"""A transformer whose ends sit in two nodes joins them: ``nodes_connections``,
+the MW between each pair of nodes, counts it beside the lines."""
 
-The master's node links take their capacity from ``nodes_connections`` and
-their impedance from the bus-level branches between each node pair. Both
-counted lines only: a node pair joined by a 220/110 kV transformer and a
-110 kV line got the line's capacity alone, so the master planned with a
-weaker network than the dispatch runs.
-"""
-
-import math
-
-import pytest
-
-from esfex.config.schema import DCPowerFlowConfig, TransformerConfig, TransmissionLineGeo
-from esfex.runner import _node_link_impedances
 from esfex.visualization.data import serializer
 from esfex.visualization.data.gui_model import (
     GuiBus,
@@ -21,30 +9,6 @@ from esfex.visualization.data.gui_model import (
     GuiTransformer,
     GuiTransmissionLine,
 )
-
-
-def _trafo(a, b, z=0.1, losses=0.06, resistance=None):
-    return TransformerConfig(name=f"T{a}{b}", from_node=a, to_node=b, from_bus=a, to_bus=b,
-                             from_voltage_kv=220.0, to_voltage_kv=110.0,
-                             rated_power_mva=300.0, impedance_pu=z,
-                             losses_fraction=losses, resistance_pu=resistance)
-
-
-def test_node_link_impedance_counts_transformers_between_nodes():
-    dc = DCPowerFlowConfig()
-    line = TransmissionLineGeo(from_node=0, to_node=1, from_bus=0, to_bus=1,
-                               capacity_mw=100.0, resistance_pu=0.02, reactance_pu=0.1)
-    # z = 0.1, r = 0.06·0.1 = 0.006, x = √(0.1² − 0.006²): the bridge's R and X
-    x_t = math.sqrt(0.1 ** 2 - 0.006 ** 2)
-    b = 1 / 0.1 + 1 / x_t
-    r_eq = 0.02 * ((1 / 0.1) / b) ** 2 + 0.006 * ((1 / x_t) / b) ** 2
-    assert _node_link_impedances([line], [], dc, 100.0, [_trafo(0, 1)]) == {
-        (0, 1): pytest.approx((r_eq, 1 / b))}
-    # A transformer alone joins its two nodes; its own resistance wins
-    assert _node_link_impedances([], [], dc, 100.0, [_trafo(1, 0, resistance=0.01)]) == {
-        (0, 1): pytest.approx((0.01, math.sqrt(0.1 ** 2 - 0.01 ** 2)))}
-    # A transformer inside a node does not join nodes
-    assert _node_link_impedances([], [], dc, 100.0, [_trafo(1, 1)]) == {}
 
 
 def test_nodes_connections_sum_transformers_between_nodes():

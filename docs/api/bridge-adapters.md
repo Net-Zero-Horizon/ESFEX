@@ -17,9 +17,10 @@ For operational dispatch:
 ```
 ESFEXConfig / SystemConfig
     --> PowerSystemAdapter._create_input()
-        --> convert_generator_config() per generator
-        --> convert_battery_config() per battery
+        --> generator_static() per generator, then the window's profiles
+        --> battery_static() per battery, then the window's availability
         --> convert_network_config() for DC power flow topology
+            (the three once, while their sources stay equal: StaticConversions)
         --> ESFEX.PowerSystemInput(...) Julia struct
     --> ESFEX.create_power_system(input; custom_constraints) --> (model, vars)  [JuMP [20]](../reference/bibliography.md#ref20)
     --> JuMP.optimize!(model)
@@ -91,6 +92,7 @@ class PowerSystemAdapter:
 |-----|------|-------------|
 | `system_config` | `SystemConfig` | Overrides the system taken from `config`. The runner passes the merged (multi-system, zone-expanded) system here. |
 | `config_path` | `str` or `Path` | The configuration file. A profile missing from `availability_cache` is read relative to its directory (current directory when absent). |
+| `static_conversions` | `StaticConversions` | The run's store of what an input holds that does not depend on the window (see [`_create_input`](#_create_input)). The runner hands the same one to every window of a run. Without it the adapter converts everything itself. |
 | `units_config` | `dict` | Updated unit capacities from MasterProblem investments. Keys are generator/battery config keys, values are dicts with `rated_power`, `capacity`, etc. Virtual generators/batteries created by `_build_config_from_cumulative()` are also included here. |
 | `boundary_conditions` | `dict` | State carried over from the previous rolling window, each a `(unit, bus)` array: `gen_output_prev`, `reservoir_level`, `battery_soc` (MWh), `battery_discharge_prev` and `battery_charge_prev` (MW, for the batteries' ramp limits); and `gen_status_before`, a `(unit, bus, step)` array with the units online in the steps before the window (unit commitment). On the year's last window also `battery_soc_end_min` (MWh floor) and `battery_soc_end_cyclic` (bool). With a mid-term schedule, `reservoir_level_end_min` (MWh-eq): the level each reservoir must reach at the end of the window, a soft minimum; absent, the reservoirs are cyclic within the window. |
 | `sectoral_demand` | `dict` | Sectoral demand arrays `{sector_name: np.ndarray(hours, nodes)}`. |
@@ -118,13 +120,22 @@ def _create_input(self) -> Any  # Julia PowerSystemInput
 
 Converts Python configuration into a Julia `PowerSystemInput` struct. Steps:
 
-1. Iterates over `sys.generators` and converts each to a Julia `GeneratorConfig` via `convert_generator_config()`.
-2. Resolves availability profiles from `availability_cache` (slicing to the current window using `start_hour`). A unit missing from the cache is read from its file with the runner's reader (`esfex.io.demand.load_run_availability`: path relative to `config_path`, hourly, Feb 29 dropped by the calendar of `date_start`) and sliced the same way; a missing file is an error.
+1. Iterates over `sys.generators` and gives each its Julia `GeneratorConfig`: what the unit has that no window changes (`generator_static()`: its vectors, on the buses) with the window's availability and inflow (`generator_with_profiles()`).
+2. Resolves availability profiles from `availability_cache` (slicing to the current window using `start_hour`; at a time step of several hours each step is the mean of its own hours). A unit missing from the cache is read from its file with the runner's reader (`esfex.io.demand.load_run_availability`: path relative to `config_path`, hourly, Feb 29 dropped by the calendar of `date_start`) and sliced the same way; a missing file is an error.
 3. Applies `units_config` overrides to update `rated_power` for generators whose capacity was modified by MasterProblem investments.
 4. Creates virtual generators for technology investments that do not exist in `sys.generators` (e.g., "Investment Solar PV"). Their arrays are per bus of the system (`_is_per_bus`); with network reduction they are laid out on the reduced buses, and capacity on an eliminated bus moves to the retained bus of the same node with the largest `demand_fraction`.
 5. Repeats the above for batteries and virtual batteries.
 6. Builds network, temporal, penalty, and solver configuration Julia structs.
 7. Constructs the final `ESFEX.PowerSystemInput(...)` with all fields.
+
+**What no window changes is converted once.** The windows of a year run on one fleet and one network. The part of steps 1, 3, 4, 5 that does not depend on the window (a unit's configuration with the year's capacities and fuel price, its vectors laid out on the buses and converted to Julia; the network of step 6) goes through the `StaticConversions` of the run (`esfex.bridge.converters`):
+
+```python
+class StaticConversions:
+    def get(self, key, sources, build) -> Any
+```
+
+`get` keeps one result per `key` with a copy of its `sources`, everything the result was computed from, and returns it again only when the sources of the next call equal that copy; otherwise it calls `build()` and keeps the new result. The comparison is by value: a unit edited in place, another year's capacities or a fuel price that has grown convert again, and nothing depends on an object being the same one. The windows that get a result share its Julia structs (a unit without profiles is one struct in all of them; a unit with profiles has its vectors once and a profile per window): the Julia model reads its input and never writes to it, which the test suite checks on the dispatch inputs its tests build (`_dispatch_models_leave_their_input_as_it_was` in `tests/conftest.py`).
 
 ### add_operating_budget
 
@@ -201,7 +212,7 @@ Extract all variable values from the solved model. Calls `ESFEX.extract_solution
 | `voltage_angle` | `(bus, hour)` rad, computed from the DC flows; the AC formulation's own angles in the polar and rectangular ACOPF modes; `None` in the relaxations (SOC, QC, SDP) |
 | `voltage_magnitude`, `reactive_generation` | ACOPF modes only, otherwise `None` |
 | `energy_prices` | Balance-constraint duals, `(bus, hour)` USD/MWh (recovered by a fixed-commitment LP re-solve in UC mode, and by the tangent-plane LP in a conic mode whose solver has no duals; NaN without any) |
-| `power_flow`, `power_flow_by_line` | Flow per bus pair `{(i, j): array}` and per physical line |
+| `power_flow`, `power_flow_by_line` | Flow per bus pair `{(i, j): array}` and per physical line (a list of arrays); the arrays of each are the rows of one matrix, which crosses from Julia in one call |
 | `line_losses` | `(bus, hour)` MW: transmission losses, half of each line's loss at each end bus (present with a DC loss model and in the ACOPF modes) |
 | `bat_spillage`, `ev_*`, `loss_of_inertia`, `reservoir_*` | Present when the feature is active |
 | `n1_gen_reserve_duals`, `n1_trans_reserve_duals`, `n1_binding_contingencies`, `n1_security_cost` | N-1 security outputs |
@@ -310,7 +321,7 @@ class MasterProblemAdapter:
 | `tsam_inter_period_linking` | `bool` | Seasonal storage: batteries (existing and candidate) and reservoirs carry energy across the year through an inter-day state over `tsam_day_period` (Kotzur et al. 2018). A battery or battery technology with `inter_period_linking = False` is left out. |
 | `tsam_critical_periods` | `list[int] \| None` | Indices (0-based) of the TSAM periods that are critical days. With TSAM, every renewable availability profile the master reads (renewable generators and technologies) is rescaled on the periods so their weighted energy equals each modelled year's (`rescale_profile_periods` in `esfex.models.tsam`: shape kept, capped at full availability, the energy a capped step cannot take spread over the others); these periods are kept as they are and count in that energy. Only the rows of the periods change. |
 | `use_stochastic`, `stochastic_scenarios` | `bool`, `list[dict]` | Build the two-stage stochastic master (`create_stochastic_master_problem`): shared investment, one representative-day operation per scenario. Ignored, with a warning, when `solver_method="benders"`. |
-| `system_node_ranges` | `list[tuple]` | `(name, first_bus, num_buses, initial_re, target_re, min_inc, max_inc)` per system (1-indexed buses), for per-system RE targets in multi-system runs: each system's own target and yearly increments. Without the last three, the system takes `target_re_penetration`, `min_re_increment` and `max_re_increment`. |
+| `system_node_ranges` | `list[tuple]` | `(name, first_node, num_nodes, initial_re, target_re, min_inc, max_inc, zone_nodes)` per system (1-indexed nodes; `zone_nodes`: those of its development zones), for per-system RE targets in multi-system runs: each system's own target and yearly increments. Without the last three, the system takes `target_re_penetration`, `min_re_increment` and `max_re_increment`. |
 | `config_path` | `str` | Path to config file for resolving relative availability file paths. |
 | `availability_cache` | `dict` | Pre-loaded hourly availability profiles for generators and technologies (the runner passes the dispatch's cache). A unit not in it is read from its file. |
 | `inflow_cache` | `dict` | Pre-loaded hourly reservoir inflows (MW-eq) by generator key; a unit not in it is read from its `reservoir_inflow_file` (not clipped). |
@@ -382,7 +393,7 @@ The `{n}`, `{i}`, `{j}` indices and the per-bus arrays refer to the system's own
 def write_lp(self, filepath: str) -> None
 ```
 
-Export the master problem LP file for debugging or sensitivity analysis. Requires a built JuMP model, so it is not available with `solver_method="benders"`.
+Export the master problem LP file for debugging or sensitivity analysis. Requires a built JuMP model, so it is not available with `solver_method="benders"`. The file holds every line limit: the ones the master leaves for its solve ([Line limits of the master, on demand](../formulation/dc-power-flow.md#line-limits-of-the-master-on-demand)) are written into the model first, and the solves after the export carry them.
 
 ---
 
@@ -634,16 +645,28 @@ def master_critical_days(demand: np.ndarray, num_years: int, num_days: int,
 
 The critical days of a development run, chosen once (Julia `critical_day_plan`): the `num_days` days with the largest net load, the day mean of the horizon-mean system demand over its annual mean minus the renewable supply (the `profiles`, weighted by the MW behind each, `capacities`) over its annual mean, skipping `exclude` (the representative days or TSAM periods) and `min_separation` days apart; the most critical first, as 0-based steps within a year. Also returns the storage firm hours: the longest stretch without solar on those days.
 
+### master_nearest_days
+
+```python
+def master_nearest_days(demand: np.ndarray, num_years: int, offsets: list[int],
+                        resolution_hours: int = 1,
+                        profiles: list[np.ndarray] | None = None,
+                        capacities: list[float] | None = None) -> list[int]
+```
+
+For each day of the year, the position (0-based) in `offsets` of the modelled day most like it (Julia `nearest_modelled_day`): the Euclidean distance between the days' steps of the horizon-mean system demand over its annual mean and of the renewable supply (the `profiles`, weighted by the MW behind each, `capacities`) over its annual mean, the two series the critical days are chosen on. A modelled day is its own nearest. The runner uses it to give each critical day the days of the year it stands for, and with TSAM to move those days into the critical day's period (`with_critical_days`).
+
 ### master_day_weights
 
 ```python
 def master_day_weights(demand: np.ndarray, num_years: int, offsets: list[int],
                        critical_offsets: list[int], resolution_hours: int = 1,
                        profiles: list[np.ndarray] | None = None,
-                       prior: list[float] | None = None) -> list[float]
+                       prior: list[float] | None = None,
+                       capacities: list[float] | None = None) -> list[float]
 ```
 
-Days of the year each representative day (or TSAM period) and then each critical day stands for (Julia `representative_day_weights`): 1 per critical day; the representative days share the rest from `prior` (equal when `None`, the cluster sizes for TSAM), corrected so the year keeps the demand and renewable energy of the representative days alone.
+Days of the year each representative day (or TSAM period) and then each critical day stands for (Julia `representative_day_weights`): each critical day, the days of the year that are more like it than like any other modelled day, itself included (`master_nearest_days`, the `profiles` weighted by `capacities`); the representative days share the rest from `prior` (equal when `None`, the cluster sizes for TSAM), corrected so the year keeps the demand and renewable energy of the representative days alone.
 
 ### master_rep_day_ratios
 

@@ -500,7 +500,7 @@ def test_loss_conductance_preserved_in_parallel():
 def test_loss_conductance_numerical_precision_small_gx():
     """For g·X ≪ 1 the naive formula loses precision; conjugate form must hold."""
     from esfex.topology.network_reducer import _resistance_for_target_conductance
-    # Realistic merged-edge values from IslaJuventud (transformer parallel-merged
+    # Realistic merged-edge values (transformer parallel-merged
     # with lossless line).  ε = 4·g²·X² ≈ 5e-11.
     g_target = 4.13e-4
     x_eq = 0.00909

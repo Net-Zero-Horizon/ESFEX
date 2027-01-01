@@ -40,7 +40,7 @@ class BuildingFetcher(QThread):
         self.south, self.west, self.north, self.east = bounds
         self._cancelled = False
         # Hard cap on rows pulled from the cloud Parquet sources. A
-        # country-scale bbox (e.g. all of Japan) can match tens of
+        # country-scale bbox can match tens of
         # millions of buildings; materialising them all blew out memory
         # ("Unable to allocate 476 MiB") and could abort the process.
         # ``None`` disables the cap. The cap is a safety net — typical

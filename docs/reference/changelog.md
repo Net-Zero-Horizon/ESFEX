@@ -9,10 +9,29 @@ Per-release notes are also published on the
 
 ## [Unreleased]
 
-## [0.5.0] — 2026-12-27
+## [0.5.0] — 2027-01-01
 
 ### Highlights
 
+- **Plans, windows and starts are faster.** The master writes a line's
+  limits only when a flow passes them: a 26-year plan of a 136-node case
+  with 266 branches went from 2,400 to 928 s with HiGHS. With Gurobi, a
+  10-year master of a 136-node case went from 280 to 89 s. ESFEX's Julia
+  code is loaded compiled: with Julia 1.13 and Gurobi, a run of a 136-node
+  case reaches the end of its first dispatch window in 38 s. `esfex
+  precompile` compiles the package ahead of a run.
+- **The plan solves on the buses of the network,** with the lines,
+  transformers and converters of the dispatch, not on one bus per node, so
+  what limits the dispatch limits the plan.
+- **Renewable targets hold in the years that have one.**
+  `target_re_penetration_by_year` names them; in perfect foresight the plan
+  chooses the share of the others. A system linked to others counts its net
+  imports in its share.
+- **Reserves.** A battery holds reserve only within the energy it stores,
+  for the hours of `reserve_duration`. Each system switches its operating
+  reserve (`operating_reserve`, on) and the plan's firm-capacity rule
+  (`planning_reserve`, off by default). A critical day of the plan stands
+  for the days of the year most like it.
 - **What the master builds can take years to build.** With `lead_time`
   (`transference_lead_time` for lines, `reservoir_lead_time` for a
   reservoir expansion) a build enters service that many years after the
@@ -35,9 +54,8 @@ Per-release notes are also published on the
 - **Benders decomposes the master by day, in several processes.** Each
   modelled day of each year is a subproblem, as in the Benders decomposition
   of GenX, with the days, weights and prices of the monolithic master. Over
-  25 years of a 136-node case it converges 0.0005 % above the monolithic
-  master's cost, in 798 s and 28.3 GB with 16 processes against 894 s and
-  10.5 GB.
+  25 years of a 136-node case it converged 0.0005 % above the monolithic
+  master's cost.
 - **The AC-OPF modes and the SCOPF on real networks.** The SOC and QC
   relaxations and the SCOPF add only the limits in use, the SDP relaxation
   is written clique by clique and the exact AC-OPF starts from the DC
@@ -74,8 +92,11 @@ Per-release notes are also published on the
   `battery_vallcoe/` are no longer written.
 - **ESFEX runs on Julia 1.11, 1.12 and 1.13,** the versions its tests pass
   on, and juliacall installs one of them.
-- **Results differ from 0.4.5.** Besides the losses and the dispatch's
-  annual limits: the master chooses the level at which a battery and a
+- **Results differ from 0.4.5.** Besides the losses, the dispatch's annual
+  limits, the plan's network, the renewable targets and the reserves: a
+  unit's `risk_coefficient` counts in every hour of the plan and the
+  dispatch, the floor of `min_annual_increment` stops at the target, the
+  master chooses the level at which a battery and a
   reservoir start and end each representative day, each dispatch window
   brings the fuel tanks back to their initial level, minimum up and down
   times last across windows, the initial RE share counts the renewables in
@@ -87,6 +108,256 @@ Per-release notes are also published on the
   `max_tech_equity` and `max_regional_equity` are refused.
 
 ### Performance
+
+The entries go from the newest to the oldest: each one compares with ESFEX
+as the entries after it leave it, and its times were measured then.
+
+- **The master with Gurobi runs barrier alone.** With no LP method in the
+  configuration, a monolithic master went to Gurobi's own choice: barrier
+  shares the threads with the simplex, and a crossover follows it. It is now
+  solved by barrier without crossover, as HiGHS's masters are by its
+  interior point. In a 136-node case with 8 threads, the master of 1 year
+  takes 4.3 s instead of 7.4 s, that of 5 years 32 s instead of 52 s, and
+  that of 10 years 89 s instead of 280 s, with the same objective (within
+  2 × 10⁻⁶). On a 26-year master of 2.7 million variables barrier takes
+  193 s, and Gurobi's own choice had not ended at 2,005 s. A method written
+  in the configuration stands; `auto` sets none. A master that barrier does
+  not decide goes to Gurobi's own choice. The solution is no longer a
+  vertex: where units tie, they can share a build. See
+  [Large LP Master Problems](../user-guide/solver-guide.md#large-lp-master-problems).
+
+- **The master starts with the line limits it is likely to need.** The
+  monolithic master is built without the limits of its existing AC branches,
+  and each solve that finds a branch over its limit is followed by another
+  whole solve, even for one line. A plan of five days a year or more is now
+  preceded by the same plan with two days a year (one representative, one
+  critical, without line losses). The branches over their limit there and
+  the 15 most loaded after them get their limits before the first solve.
+  The flows of every other branch are still checked, so the optimum is the
+  same and a branch the two days miss costs a round, as before. In a
+  26-year plan of a 136-node case with 266 branches, 3 of them passed
+  their limit after the first solve. The plan now starts with the limits of
+  16 and is solved once, with the same optimum (to 2 × 10⁻⁹ of the
+  objective). With HiGHS's interior point, the three solves run side by
+  side, that one takes 1,120 s, against 923 and 1,043 s for the two before;
+  the plan of two days takes 248 s. With Gurobi it takes 461 work units
+  instead of 626. A plan none of whose branches passes a limit takes longer,
+  by the plan of two days and the limits written. In a three-year plan of
+  another case, with 389 branches and quadratic line losses, the plan
+  starts with the limits of 41 branches, two more pass theirs, and the
+  first linearisation of the losses takes two solves instead of three; the
+  whole plan, with the eight solves that follow, takes about as long as
+  before (205 work units instead of 211, and 8 s for the two days). A round of the retirement by net present
+  value starts with the limits of the plan before it. See
+  [Line limits of the master, on demand](../formulation/dc-power-flow.md#line-limits-of-the-master-on-demand).
+
+- **A run starts sooner.** In a 136-node case with 32 generators, 9
+  batteries and 2-hour steps, a run from its start to the end of its first
+  dispatch window (a plan of one year, the schedule of a year and one
+  window) takes 38 s instead of 105 s with Gurobi in the dispatch and
+  Julia 1.13, and 59 s instead of 122 s with HiGHS. With Julia 1.11 it takes
+  41 s instead of 78 s, and 60 s instead of 92 s. The results are the same.
+    - Julia 1.13 compiled for 57 s of such a run, and Julia 1.11 for 25 s,
+      although ESFEX is a compiled package. PythonCall, loaded before ESFEX, and SCS, loaded after it,
+      made Julia discard part of ESFEX's compiled code, and neither the
+      conversions between Python and Julia nor the code for Gurobi were in
+      it. Two extensions of the Julia package now hold them, compiled while
+      a small case is planned and dispatched from Python and an example is
+      solved with Gurobi. Julia compiles for less than 3 s of the run. They
+      are compiled once, like the package: 35 s and 11 s here. With Julia
+      1.12 they do not help: the example case compiles for 46 s after
+      PythonCall is loaded, as before. See
+      [Compiled package](../api/bridge-julia-setup.md#compiled-package).
+    - Every start loaded Clarabel, Ipopt, SCS, GLPK and the commercial
+      solvers installed. Each is now loaded when a model asks for it.
+      Starting ESFEX in Julia takes 4.0 s instead of 7.9 s.
+    - The configuration is read in 1.8 s instead of 3.4 s: Python's garbage
+      collector is off meanwhile.
+    - The demand of a file per node is read in 1.2 s instead of 3.4 s,
+      several files at once.
+    - The results file is started in 0.3 s instead of 5.8 s, and takes
+      2.3 MB instead of 23 MB at that point. It held the geometry of the
+      18,360 fuel routes of the network, which only a run with fuel flows
+      draws. `system_configuration/fuel_routes` is now written in those runs
+      only.
+
+- **The solved plan is read from the solver once.** The report of binding
+  constraints asked the solver for the name, the dual and the value of one
+  row after another, and the investment results and the plan's operation
+  each read their variables again. The values are now read in one call and
+  shared by the three, and the rows are read together for each kind of
+  constraint. In a 26-year plan of a 136-node case with 3.9 million rows,
+  solved with HiGHS, the report takes 5.7 s instead of 26.7, the investment
+  results 0.5 s instead of 2.8 and the operation 0.3 s instead of 1.7, with
+  the same numbers.
+
+- **A dispatch window does less work around its solve.** The share of each
+  variable in the window's committed steps was computed for the operating
+  budget and again for the results, and the operating budget and the growth
+  cap of the renewable share each read the whole objective and set it again
+  to add one or two terms. Now that share is computed once, a linear
+  objective gains the new terms where the model holds it, and the cap's
+  energy is valued with the solution already read. With Gurobi, a solution
+  is read in one call instead of one per variable. In a window of a
+  136-node case with 45,000 variables the operating budget takes 3.4 ms
+  instead of 6.9, the cap 3.8 ms instead of 10.2 and the results 16.5 ms
+  instead of 28.6, with the same results to the last digit.
+
+- **The energy behind the batteries' reserve is written when a solution
+  lacks it.** Holding a battery's reserve within the energy it stores
+  takes two variables and three rows per battery, bus and step, a third
+  of the rows of a dispatch window of a 136-node case, and few steps
+  need them. An economic dispatch window now counts the batteries'
+  reserve by their free power, solves, and checks with the solution
+  whether they store the energy the reserve needs. For each reserve row
+  that lacks it, the variables and rows of its batteries go into the model
+  and the row is written again beside the first one; the solver goes on
+  from its last basis. The optimum is that of the model with every row. In
+  a 136-node case with 32 generators, 9 batteries and 2-hour steps, 90
+  dispatch windows of a year took 308 s with Gurobi with every row and take
+  252 s. With HiGHS two of those windows took 246 and 85 s and take 3.8 and
+  4.2 s. Unit commitment, the AC formulations and the master problem write
+  every row with the model: in unit commitment, three windows took 15.1 s on
+  average with a second MIP and 12.3 s with every row.
+  `PowerSystemAdapter.write_lp` writes every row into the model before the
+  file. See
+  [Stored energy behind the reserve, on demand](../formulation/operational-dispatch.md#stored-energy-behind-the-reserve-on-demand).
+
+- **A run loads ESFEX's Julia code compiled.** Every start included the
+  Julia module from its source files, and Julia compiled again all that
+  the run used. In a 136-node case with 32 generators, 9 batteries and
+  2-hour steps, a run from its start to the end of its third dispatch
+  window (a plan of three years, the schedule of a year and three windows)
+  took 182 s, of which Julia compiled 1,438 methods for 111 s. The Julia
+  code is now loaded as the package it is (`using ESFEX`), whose compiled
+  code Julia keeps in its depot. The package holds an example case (three
+  buses in a ring, a gas, a solar and a reservoir unit, a battery, and
+  candidates of generation, storage and transfer) that is planned and
+  dispatched while the package is compiled, through the calls the adapters
+  make and with their argument types
+  ([PrecompileTools](https://julialang.github.io/PrecompileTools.jl/stable/)),
+  as GenX compiles an example case into its package; the code of those
+  calls is in the cache. The same run takes 87 s, of which Julia compiles
+  for 22 s; with HiGHS in the dispatch, 104 s instead of 202 s. Loading the
+  module takes 2.6 s instead of 10.7 s, and loading it in a worker process
+  of Benders by day 3 s instead of 13 s. Of the 679 methods the run still
+  compiles, 321 are conversions between Python and Julia, which the
+  package does not hold, and 67 the code of Gurobi, which is not one of
+  its dependencies. Julia compiles the package the first time it is loaded
+  and again when one of its source files changes, as after an update: 85 s
+  here, and about 100 MB in the depot. A message says so when it starts,
+  and [`esfex precompile`](../user-guide/cli.md#esfex-precompile) does it
+  ahead of a run. See
+  [Compiled package](../api/bridge-julia-setup.md#compiled-package).
+
+- **A solved dispatch window is read from the solver once.** The solution
+  of a window was read one number at a time: `value(x)` asks the solver
+  through JuMP and MathOptInterface, with their checks on every call (0.8 μs
+  a value with Gurobi), and a variable with a cost was asked again for the
+  objective of the window's committed steps and again for the cost
+  breakdown, each of which also looked its share of those steps up in a
+  dictionary that hashed the variable. `extract_solution` now reads every
+  value in one call (`SolvedValues`) and looks it up by the variable's
+  index, and the share of each variable in the committed steps is kept by
+  that index too (`ByVariable`). The duals of the balance rows come in one
+  call (`row_duals`); the objective over the committed steps is valued from
+  the terms the solver interface holds (`committed_objective`), without the
+  JuMP expression of them; battery spillage is read at the battery's buses;
+  and the flows of the lines and of the bus pairs cross to Python as one
+  matrix each, not a vector at a time. In a 136-node case with 2-hour steps
+  (a window of 23,367 variables and 15,015 rows, solved by Gurobi), reading
+  a window's solution takes 28 ms instead of 95 ms, and the 365 readings of
+  a year 16 s instead of 41 s, the two codes run side by side. With a
+  deterministic solver method (dual simplex) the year's results of the two
+  codes are the same in all 822 datasets of the results file, the clock
+  time of two logged warnings apart.
+
+- **A dispatch window converts only what the window changes.** Every
+  rolling window converted the whole system again: each unit's
+  configuration was built again with the year's capacities, its vectors
+  were laid out on the buses and sent to Julia, and the network with them,
+  all the same in every window of a year. A run now keeps what an input
+  holds that does not depend on the window (`StaticConversions`): a unit's
+  Julia struct and the network are converted once, and a window adds its
+  availability and inflow profiles to a struct that shares the unit's
+  vectors. A result is used again only while everything it was computed
+  from equals, by value, what it was computed from the first time: a unit
+  edited in place, another year's capacities or a fuel price that has
+  grown convert again. At a time step of several hours a window also
+  averaged every unit's whole profile to that step to take its own rows;
+  it now averages its own hours. In a 136-node case with 32 generators, 9
+  batteries and 2-hour steps a window's input takes 13 ms instead of 84 to
+  90 ms, built both ways in turn in the same run for two of its years (the
+  schedule of each year and its 364 windows); the 730 inputs are equal
+  field by field. In a run of one year the 365 inputs take 6.2 s instead
+  of 28.7 s. The windows of a run share those structs, so a dispatch model
+  must not write to its input: the test suite compares the dispatch inputs
+  its tests build with a copy taken when each was built. See
+  [`_create_input`](../api/bridge-adapters.md#_create_input).
+
+- **The master writes a line's limits when a flow passes them.** A master
+  problem had two limit rows per branch (lines and transformers) and step
+  of every day of its years, and in a network with transfer capacity to
+  spare none of them holds a flow back. The monolithic master is now built
+  without the limits of its existing AC branches in service, whose flows
+  Kirchhoff's voltage law sets from the injections. Each solve checks the
+  flows of its solution against them, writes the limits of the branches
+  that pass one, for all their steps, and solves again until no flow does,
+  as PowerModels' `solve_opf_branch_power_cuts!` and as the SCOPF's
+  contingencies here. The optimum is that of the model with every limit: a
+  limit left out holds at the solution. Candidate corridors, DC lines and
+  branches out of service keep their limits from the start, and the
+  dispatch and the Benders decomposition write every limit as before. In a
+  26-year plan of a 136-node case with 266 branches, none of which reaches
+  its limit, the model has 3.64 million rows instead of 4.97 million,
+  HiGHS's interior point solves it in 733 s instead of 2,185 s and the run
+  takes 928 s instead of 2,400 s, with the same optimum (to 6 × 10⁻⁹ of
+  the objective); over the horizon the output of each new technology
+  differs by less than 0.07 %, and the days' operation is another one of
+  the same cost. With every line rating of that case cut to a quarter, 33
+  of the 266 branches get their limits in three solves, with the optimum
+  of the model with every limit (to 6 × 10⁻¹⁰), and the three solves take
+  about as long as the one solve of that model: the time is saved where
+  the network does not limit. Each round is a whole solve, with one line
+  in the log and on the basic console, and `solver.time_limit` applies to
+  each. The binding report lists the `line_capacity` family when the model
+  holds line limits. A file of the master (`ESFEX_MASTER_DEBUG_LP=1`,
+  `MasterProblemAdapter.write_lp`) holds every limit: writing it puts them
+  all into the model, which is then solved with them. See
+  [Line limits of the master, on demand](../formulation/dc-power-flow.md#line-limits-of-the-master-on-demand).
+
+- **In the dispatch a limit on one variable is its bound, and a ramp that
+  limits nothing has no row.** A limit whose right-hand side holds no
+  variable was a row of the model: a generator's output under its rating ×
+  availability, load shed under the demand, a battery's power and levels,
+  a reservoir's levels, a line's flow under its rating, and the like for
+  pumps, electric vehicles, electrolyzers, cost-curve segments and the fuel
+  chain. In a dispatch model each is now the bound of its variable, which
+  a solver holds at no cost, and an LP file shows it in its bounds section.
+  A ramp limit that covers the whole rating in one step (`ramp × Δt ≥ 1`:
+  with 2-hour steps, every unit that crosses its range in two hours or
+  less) follows from the capacity limit and is no longer written there. A
+  48-hour window of a 136-node case with 2-hour steps has 15,012 rows
+  instead of 45,636, and the schedule of its year 228,510 instead of
+  693,876. Built both ways from the same input, the year's schedule and 26
+  of its windows have the same optimum (to 4 × 10⁻¹³ of the objective).
+  The 364 rolling windows of that year take 224 s instead of 284 s. A
+  window with several solutions of the same cost may hand another one to
+  the next window, so a year's totals can move a little: in that year, the
+  cost by 2.6 × 10⁻⁵ and the load shed not at all. The master's models
+  keep these limits as rows.
+
+- **A dispatch window's input is prepared in a third of the time.** For
+  every Julia function or type it needed, the bridge evaluated the name as
+  code again: about 2,000 evaluations per rolling window of a 136-node
+  case, 0.1 ms each, more than everything else the input needs. The state
+  a window inherits from the one before (output, reservoir level and
+  battery charge of every unit at every bus) crossed to Julia one number at
+  a time, 17,000 calls per window of that case. Each name is now evaluated
+  once per run and each of those matrices crosses in one call. The 364
+  rolling windows of one year of that case, with 2-hour steps, take 284 s
+  instead of 387 s (a window's input 0.08 s instead of 0.27 s); every
+  result is identical.
 
 - **Projects are read and written with libyaml.** PyYAML's own parser and
   emitter, in Python, took minutes on the `config.yaml` of a large network,
@@ -194,6 +465,38 @@ Per-release notes are also published on the
   $/$ and $/MWh.
 
 ### Added
+
+- **Renewable targets by year.** `target_re_penetration_by_year` names the
+  calendar years that have a renewable target and its share, as
+  `{2030: 0.4, 2050: 1.0}`, in place of `target_re_penetration` in the last
+  planned year. In the Studio's system settings it is the table Targets by
+  Year. The OSeMOSYS importer writes there each year's
+  `REMinProductionTarget`; it kept only the last year's. The run warns when
+  none of the named years is planned.
+
+- **Each reserve of a system has its switch.** Two settings of the
+  system, in the YAML and in the Studio's system settings:
+  `operating_reserve` (Operating Reserve), on by default, and
+  `planning_reserve` (Planning Reserve), off by default (see Changed).
+  With `operating_reserve: false` no node of the system
+  requires static or dynamic reserve, in the dispatch and in the master's
+  days. With `planning_reserve: false` the master has no capacity adequacy
+  rule (firm capacity for each node's peak × `reserve_margin`): no row and
+  no shortfall variable; its representative and critical days still serve
+  the demand. The adequacy rule could not be switched off before, and the
+  operating reserve only by setting every requirement to zero. A run that
+  solves several systems together takes both from its first system, as it
+  takes `reserve_margin`.
+
+- **The generator form declares whether a unit holds reserve.** The Studio
+  had the "Provides reserves" check box only in the battery form; a
+  generator's `reservable` could be changed only in the YAML. The generator
+  form has the box now, also with several generators selected.
+
+- **The technology form declares whether what the master builds holds
+  reserve.** The `reservable` of a candidate technology or battery
+  technology could be changed only in the YAML. The form has the "Provides
+  reserves" box now, for the entries the master can build.
 
 - **The price of going over the annual budget is a penalty of the case.**
   `penalties.investment_budget_violation` ($ per $ over
@@ -305,6 +608,198 @@ Per-release notes are also published on the
 
 ### Changed
 
+- **A system linked to others counts its net imports in its renewable
+  share.** The renewable target of each system asked for a share of the
+  system's own generation, so importing brought it closer to the target,
+  whatever the import was made from. The plan (Benders included) and the
+  dispatch now ask for a share of its generation plus what it imports from
+  the other systems less what it exports to them, as in the renewable share
+  of electricity Eurostat reports, and the share reported per system is
+  measured the same way. In a one-year plan of two systems with 231 nodes
+  joined by a 2,000 MW link, one of them with a 59 % target, that system
+  imported about 2 TWh to meet it; it now exports 17.5 TWh and meets it with
+  its own renewables, in the same time (349 and 352 s). At 100 %, a system
+  may burn fossil fuel up to what it exports, and one that imports more than
+  it exports does not reach the target even with renewable imports. **Runs
+  of systems without a link between them, or of one system, do not change.**
+
+- **The plan uses the dispatch's network.** The master merged the buses of
+  each node into one: the transformers and converters inside a node did not
+  limit it, and the lines of a pair of nodes were one line. It now solves on
+  the buses, lines, transformers and converters of the dispatch, with the
+  same power flow, so it plans what the dispatch can deliver. Investments
+  are still decided per node: a build is shared among the node's buses by
+  the demand each carries. **A case whose nodes have several buses gives
+  other results; one with a single bus per node gives the same.** In a
+  2-year plan of two systems with 231 nodes and 606 buses, the energy not
+  served falls from 371 to 55 GWh, and the flow between two grids of
+  different frequency, up to 4,050 MW in the merged network, stays within
+  the 2,100 MW of the converters and the DC link that join them.
+  That plan, with quadratic losses, takes 1,784 s instead of 1,089 s, and
+  6.2 GB of memory instead of 9.0 GB: a candidate's availability profile is
+  held once for all the buses that share it.
+
+- **New transmission is limited per pair of nodes.** The corridors between
+  the buses of two nodes share the limit of their nodes
+  (`transference_invest_max`). Two buses of one node joined by
+  transformers have their own.
+
+- **Custom constraints on investments name buses.** In a run of several
+  systems, the bus of a `tech_investment`, `bat_tech_power_investment`,
+  `bat_tech_capacity_investment` or `transfer_investment` term is the
+  position in its own system's `buses`, as documented; the merge moved it
+  by the nodes of the systems before it.
+
+- **A unit's risk coefficient counts in every hour.** `risk_coefficient`
+  is the share of the year a generator, a battery or what a technology
+  builds is expected in service despite the natural hazards. It entered
+  the plan only through the capacity adequacy rule (off by default) and
+  never the dispatch. It now multiplies the unit's availability in every
+  hour of the plan and of the dispatch, and with it the reserve the unit
+  can hold, its curtailment, the initial renewable share and the firm
+  capacity of the adequacy rule, which no longer applies it apart. It
+  also multiplies the minimum output of a generator. **A case with
+  coefficients below 1 gives other results; one without them gives the
+  same.** In a 10-year plan of a 136-node case whose units are out of
+  service for less than 1 % of the year on average, the plan's cost
+  rises by 1.6 %. See
+  [Risk & Resilience](../formulation/risk-resilience.md#61-hazard-aware-capacity-constraints).
+
+- **Perfect foresight asks for the renewable target only in its years.**
+  The master drew a straight line from the initial share to
+  `target_re_penetration` and asked every year for its point on it, a yearly
+  policy no configuration had declared, which knew nothing of what can be
+  built or paid for that early. It now asks for the target in the last
+  planned year, or in the years of `target_re_penetration_by_year`, and
+  chooses the share of the others, within `max_annual_increment`. The
+  dispatch of a year without a target has none, and the results give 0 as
+  its `master_re_target`. **A perfect-foresight plan with a target gives
+  another result; to ask for yearly shares, name each year.** The floor of
+  `min_annual_increment` still holds every year. Myopic plans keep the line,
+  now through each named year, because a one-year master does not see the
+  targets ahead: with one target in the last year their path is the same as
+  before. In a 26-year plan of a 136-node case with a 100 % target in the
+  last year, a shortfall priced at the value of lost load and five modelled
+  days a year, the line made the objective 6.4 % higher than the target in
+  the last year alone, for 2.6 % less fossil generation over the horizon.
+
+- **The minimum increment stops at the target.** The floor of
+  `min_annual_increment` rose every year up to 100 %, whatever the target:
+  a system at 28 % with a target of 30 % in 26 years was asked for 54 % in
+  the last one with the default point a year, and paid
+  `fre_penetration_loss` for what it missed. It now stops at the highest
+  target of the system, and so does the path of a myopic plan. Without a
+  target it still rises to 100 %. A myopic plan whose target is below its
+  initial share is asked for the target; it was asked to hold the share.
+
+- **The plan has no firm-capacity rule unless the system asks for it.** The
+  master required, in every plan, firm capacity for each node's peak
+  demand × `reserve_margin` (1.15 by default), on top of the capacity its
+  days need. The rule is now off by default; `planning_reserve: true`
+  requires it, for a plan that must meet an imposed margin. **A case that
+  relied on it gives another plan until it sets `planning_reserve: true`.**
+  The critical days now stand for the days of the year most like them (see
+  below), so the plan sees the year's shortage without the rule. In a
+  136-node case planned over 26 years, the plan with the rule at 1.15
+  invested 48.4 thousand M$ and without it 39.9. In the dispatch of a year
+  in which the annual budget no longer limited the plan, the rule took
+  load shedding from 11.7 to 9.5 GWh for 644 M$ more a year. In an earlier
+  year, limited by the budget, it took it from 258 to 137 GWh by
+  overrunning that budget by 7.8 thousand M$ over the horizon instead of
+  4.7; without a budget, the plan without the rule left 2 GWh. A run warns
+  when a configuration sets `storage_firm_hours` or a `reserve_margin` that
+  the plan does not read.
+  An imported PyPSA network has the rule only with the import option
+  `reserve_margin` (now empty by default; the Studio's import dialog has a
+  **No margin** box), and an imported OSeMOSYS model only when it has a
+  reserve margin of its own.
+
+- **A battery holds reserve within the energy it stores.** A reservable
+  battery counted as reserve all the discharge power it was not using plus
+  its charge, whatever it stored: an empty battery held its full power, in
+  the operating reserve and the generation N-1 of the dispatch and in the
+  master's days. `reserve_duration`, the hours per node a reserve must
+  last, was in the configuration, the Studio and the tutorials and reached
+  no model. The reserve a battery adds by discharging must now last the
+  hours of its node's `reserve_duration` (1 hour where the list is empty)
+  out of the level the step's schedule leaves above the battery's minimum,
+  through its discharge efficiency. The charge it can cut counts too, and
+  for a duration longer than the step it needs stored energy for the hours
+  past the step; charging and discharging in the same step adds no
+  reserve. The master holds its candidate batteries to the same rule, on
+  the energy it builds for them. `reserve_duration: 0` at a node counts
+  its batteries' free power whatever they store, as before, and adds
+  nothing to the model. In a 136-node case with 32 generators, 9 batteries
+  and 2-hour steps, the dispatch of one year reported all its static
+  reserve as held while, in its 203 steps with load shedding, at least
+  170 MW of the 434 MW held on average had no stored energy behind them
+  for one hour; with the rule none has, and the year reports 0.6 % of its
+  requirement as not held, in 31 steps. The 26-year plan's investment changes by 0.1 %. The
+  rule adds two variables and three rows per battery, bus and step. With
+  all of them written, the plan goes from 3.62 to 3.83 million rows and its
+  two solves from 439 to 614 s of Gurobi's interior point, a dispatch window
+  from 23,576 to 34,016 rows, and the dispatch of a year from 573 to 991 s
+  and, for another year, from 668 to 858 s. Economic dispatch windows now
+  write them on demand (see Performance).
+
+- **A critical day stands for the days of the year most like it.** A
+  critical day of the master stood for one day of the year. The
+  representative days are chosen to match the year's mean demand and
+  renewable energy, so no modelled day that sheds load stood for the days
+  between them and the most critical ones, and the plan valued the year's
+  shortage at one day per critical day. Every day of the year is now
+  compared with all the modelled days, representative and critical, on the
+  steps of the two series the critical days are chosen on (demand over its
+  annual mean, renewable supply over its annual mean), and each critical
+  day stands for the days nearer to it than to any other modelled day,
+  itself included. A critical day unlike every other day of the year still
+  stands for one day. The representative days share the rest and are
+  corrected as before, so the year keeps their demand and renewable
+  energy. With TSAM those days leave their clusters and join the critical
+  day's period, so every weight stays a count of days. In a 136-node case
+  with 32 generators, 9 batteries and 2-hour steps, a 26-year plan without
+  the firm-capacity margin: the three critical days stand for 4, 2 and 1
+  days; the load shedding the plan sees in 2047 goes from 85 to 37 GWh and
+  the one the dispatch of that year gives from 350 to 13 GWh (2035: from
+  284 to 269 GWh); the overnight investment of the 26 years goes from 34.8
+  to 39.9 billion $. The plan models the same days, so its size does not
+  change. The log lists, with each critical day, the days it stands for.
+  New: `nearest_modelled_day` (Julia) and `master_nearest_days` (bridge);
+  `representative_day_weights` and `master_day_weights` take the
+  `capacities` behind the profiles, and `with_critical_days` the map
+  `nearest` of each day to its nearest modelled day.
+
+- **`esfex precompile` compiles the ESFEX Julia package; the system image
+  is gone.** The command built a system image of JuMP, HiGHS, Graphs and
+  three standard libraries with PackageCompiler. ESFEX's own module was
+  not in it, the build needed a `julia` executable on `PATH`, and its
+  workload solved a random sparse linear system: a build here ended with
+  `SingularException` after 176 s. The command now compiles the package
+  that the runs load (see Performance), in the Julia that juliacall runs:
+  the copy of the runs and the copy of a plain `julia` process, which the
+  worker processes of Benders by day load, each only when it is missing or
+  out of date. `--force` compiles both again. With both compiled the
+  command ends in 8 s. `precompile_esfex` returns nothing and raises when
+  the package does not compile, with the failing file and line.
+  `build_sysimage.jl`, the image file next to the sources, the value ESFEX
+  gave `PYTHON_JULIACALL_SYSIMAGE`, the `Sysimage` line of `esfex info`,
+  the `julia.sysimage` field of `esfex info --json` and the Studio
+  preference for an image path, which nothing read, are removed.
+  PackageCompiler is no longer a dependency of the Julia project;
+  PrecompileTools is. After a validation the Studio compiles the package
+  in the background with the same command. A Julia project without
+  `Manifest.toml`, as in a first install, has its dependencies installed
+  before the package is loaded, not after a load that fails.
+
+- **A new generator declares whether it holds reserve by its class.** Every
+  generator the Grid Builder, the PyPSA and OSeMOSYS importers or the Studio
+  created was written with `reservable: true`, solar and wind plants
+  included. One created now declares `false` when it is a renewable with
+  nothing to dispatch (sun, wind, ocean, no fuel) and `true` otherwise;
+  hydro is declared reservable, and the model gives it reserve where it has
+  a reservoir. No result changes: a variable renewable holds no reserve
+  whatever its file says. A project keeps the values of its file.
+
 - **The dispatch holds the plan's annual budget and the growth cap of the
   renewable share.** Both limited the master only, and the master sees a
   year through its representative and critical days: the dispatch of the
@@ -410,7 +905,9 @@ Per-release notes are also published on the
   monolithic master. Over 25 years (150 days) it converges in 16 iterations,
   0.0005 % above the monolithic master's cost; with 16 processes (HiGHS,
   four threads each) the run took 798 s and 28.3 GB, against 894 s and 10.5
-  GB with the monolithic master. From the call to the first iteration the
+  GB with the monolithic master. These times are from before the
+  monolithic master took its line limits on demand (see Performance). From
+  the call to the first iteration the
   runs of 2, 5 and 25 years took 258, 294 and 321 s, the start of their 2, 4
   and 16 processes included. The cuts are `benders_cut_y{y}_d{d}_iter{k}` on
   `theta_y{y}_d{d}`; the master's operating bound and the rows
@@ -753,6 +1250,99 @@ Per-release notes are also published on the
   their rated power.
 
 ### Fixed
+
+- **The model clock keeps its standard offset in a year that is all
+  daylight saving time.** The offset of a zone was the smaller one of
+  1 January and 1 July of the current year. Cuba keeps its daylight saving
+  time from March 2026 to November 2027, so with the 2026f time zone
+  database the clock `America/Havana` went from UTC-5 to UTC-4 on 1 January
+  2027, and the series written from that day were one hour away from those
+  of the same case written before. The daylight saving time in force is now
+  taken out of both offsets.
+
+- **Energy and income count the hours of each step.** With steps longer than
+  one hour, `total_generation` and `total_revenue` in
+  `technology_selling_prices/` were sums over the steps: with 2-hour steps,
+  half of the MWh and of the dollars. So were, in the Studio, the charts of
+  income and cash flow, the energy of the generation mix and of the
+  batteries, the generation of the dashboard, the CO₂ of one system in its
+  trajectory, the total of load shedding and curtailment of a unit commitment
+  run, and the yearly totals of the map. The charts by hour also numbered the
+  steps instead of the hours, and counted them as hours. Results with 1-hour
+  steps do not change. The groups of sales now state their `units`, and the
+  Studio converts the files that do not have it.
+
+- **The net load duration chart gives the right share of hours with a
+  surplus.** It divided the hours by the 101 points of the curve.
+
+- **The Studio shows each system of a joint run with its own figures.** The
+  chart of system metrics gave every system the renewable share and the
+  income of the whole run, and divided the cost of the whole run by the
+  generation of the system. It now takes them from the system's own units;
+  the cost is the operating cost of those units, without the penalties,
+  which the results only have for the whole run. The same held for the
+  charts of income, for the renewable target in the chart of generation and
+  for the cost line of the dashboard, which now agrees with its Total Cost
+  card.
+
+- **The results window of a run of one system shows its generation.** The
+  window opens with the system selected, and its view picked the units by
+  the system's prefix, which their names only have in a run of several: the
+  charts of generation and investment were empty until "Global" was chosen.
+
+- **The Studio shows a system of a joint run with its development zones.**
+  The results of one system (charts, tables, map and dashboard) left out the
+  nodes of its zones: in a test file, 40 of the 140 MWh its units generated
+  showed. They now include what is generated, built and paid there. The
+  results file says whose each zone is in the new attribute
+  `zone_node_subsystem`; the results of earlier runs do not say it, and show
+  as before until the case is run again.
+
+- **A development zone counts for its own system in the plan.** In a run of
+  several systems, the nodes of the development zones come after those of
+  every system, and the plan took all of them as the last system's: what was
+  built in the zone of another system counted for the last one's renewable
+  target, growth cap and curtailment limit. The dispatch already gave each
+  zone to its system. In a case of two systems, with a target of 60 % for the
+  first and new solar possible only in its zone, the plan left it at 40 %,
+  paid the shortfall and gave the second one the solar; with the same
+  capacity built, the first now reaches its 60 %. The results of each system
+  in the alternative plans, and the flows between systems of the results
+  file, follow the same rule. Runs of one system, or without development
+  zones, do not change.
+
+- **Storage and reservoir rows without a family in the report of binding
+  constraints.** The rows of the minimum state of charge of a battery
+  technology and of the daily balance of a reservoir
+  showed under their raw name, without a description and in "$/unit". They
+  now have their family, their code and their unit. See
+  [Families in the binding report](constraint-catalog.md#families-in-the-binding-report).
+
+- **The initial renewable share counts what a node sends to the others, and
+  a reservoir's water.** The share the run starts from took each node's
+  renewables only up to that node's own demand, so the surplus the network
+  takes elsewhere was lost. A unit with a reservoir counted at full power
+  all year, whatever its inflow. The growth cap of the first year
+  (`max_annual_increment`) and the highest target a year may be asked for
+  are measured from this share: with a small increment, the first year
+  curtailed renewables the system already had. The share now takes, each
+  hour, the renewables of the whole system up to its demand, and a
+  reservoir has the energy of its water. In a 136-node case it goes from
+  4.2 % to 4.7 %, and the solved plan has 5.0 % in its first year. The cap
+  on the target of each dispatched year counts the same way.
+
+- **Reservoirs in cascade work in runs of more than one node.** Such a run
+  puts the name of the system before the name of each unit, and
+  `cascade_downstream` kept the name as written, so no unit matched it and
+  the lower reservoir got no water from the upper one, without a warning.
+
+- **A candidate technology declares its reserve by its class.** A technology
+  whose file did not say `reservable`, and every one the PyPSA and OSeMOSYS
+  importers created, was saved as `reservable: true`, solar and wind
+  included. It is now `false` for a variable renewable (sun, wind, ocean,
+  water) and `true` for the others. No result changes: the model gives a
+  variable renewable no reserve whatever its file says. A value written in
+  the file is kept.
 
 - **`ESFEX.version()` gives the version of the package.** The Julia module
   answered 0.1.0 in every release. It now reads the `version` of its
@@ -1457,9 +2047,9 @@ Per-release notes are also published on the
 - **The initial RE share counts the renewables the first year has in
   service.** It took every existing renewable unit at its `rated_power`: one
   past its `life_time`, which the master and the dispatch retire, still
-  counted, and a unit counted the power it had when new. The share is year 0
-  of the RE target path and the anchor of the first year's growth cap, so
-  both stood too high. It now takes the power the dispatch and the master's
+  counted, and a unit counted the power it had when new. The share is the
+  anchor of the first year's growth cap and, in a myopic run, year 0 of the
+  RE target path, so both stood too high. It now takes the power the dispatch and the master's
   days give an existing unit: nothing past its lifetime (a unit the master
   may keep by life extension included, as in the master's own count of the
   existing renewables) and `rated_power` shrunk by `degradation_rate` at the

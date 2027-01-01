@@ -119,7 +119,7 @@ def _color_for(name: str, tech_colors: dict[str, str] | None = None) -> str:
         if name in tech_colors:
             return tech_colors[name]
         # Substring match for technology display names that include a
-        # system prefix (``Cuba/Wind Turbine``) — keeps the synthesised
+        # system prefix (``Mainland/Wind Turbine``) — keeps the synthesised
         # labels matching their tech entry.
         nl = name.lower()
         for key, color in tech_colors.items():
@@ -201,8 +201,43 @@ def _trim_year(arr: np.ndarray, temporal_res: int = 1) -> np.ndarray:
     return arr
 
 
+def _hours_of(n_steps: int, tres: int) -> list[int]:
+    """The hour at which each of *n_steps* steps of *tres* hours starts."""
+    return list(range(0, n_steps * tres, tres))
+
+
+def _unit_sales(sc, tres: int):
+    """``(unit, $, MWh)`` sold by each unit in a year
+    (``technology_selling_prices``). In older files, whose groups have no
+    ``units``, both are sums over the steps, not over their hours."""
+    if "technology_selling_prices" not in sc:
+        return
+
+    def walk(grp, prefix=""):
+        for k in grp:
+            item = grp[k]
+            if not isinstance(item, _GROUP_T):
+                continue
+            full = f"{prefix}/{k}" if prefix else k
+            if "prices_weights" in item:
+                a = item.attrs
+                hours = 1 if "units" in a else tres
+                yield (full, float(a.get("total_revenue", 0.0)) * hours,
+                       float(a.get("total_generation", 0.0)) * hours)
+            else:
+                yield from walk(item, full)
+
+    yield from walk(sc["technology_selling_prices"])
+
+
+def _energy(power: np.ndarray, resolution: str, tres: int) -> np.ndarray:
+    """MWh per day/month/year of a series of MW in steps of *tres* hours."""
+    return _aggregate(power, resolution, tres) * tres
+
+
 def _aggregate(data: np.ndarray, resolution: str, temporal_res: int = 1) -> np.ndarray:
-    """Aggregate hourly-resolution data to daily/monthly/yearly.
+    """Sums of the steps' values per day/month/year (MW give MW·step: see
+    :func:`_energy`).
 
     Data is first trimmed to at most one year (8760 / temporal_res steps)
     to avoid length mismatches from rolling-horizon overlap. Steps of a
@@ -312,7 +347,7 @@ def _load_gen_data(scenario_grp: h5py.Group) -> dict[str, np.ndarray]:
     """Load generation data {name: [nodes x hours]} from scenario group.
 
     Handles both flat datasets (``generation/Solar PV``) and nested groups
-    created when generator names contained ``/`` (``generation/Cuba/Solar PV``).
+    created when generator names contained ``/`` (``generation/Mainland/Solar PV``).
     Result is memoised per scenario in the active cache so charts sharing
     the same scenario read + parse it once per batch.
     """
@@ -424,14 +459,19 @@ _SLICE_AXIS0_DATASETS = frozenset({
 })
 # 3D ``[N, N, T]``.
 _SLICE_BOTH_AXES_DATASETS = frozenset({"power_flow"})
-# Scenario-level groups whose direct dataset children are per-tech
-# ``[N, T]`` arrays. Member keys are filtered to system-owned
-# techs (prefix match on system name).
+# Scenario-level groups with one member per unit: an ``[N, T]`` array, or a
+# group of its sales (``technology_selling_prices``). Members are filtered to
+# the system's own units (prefix match on system name).
 _TECH_GROUPS = frozenset({
     "generation", "gen_status", "gen_startup",
     "capacity_factor", "operating_cost", "lcoe",
     "battery_capacity_factor", "battery_charge", "battery_discharge",
-    "battery_lcoe", "battery_soc",
+    "battery_lcoe", "battery_soc", "technology_selling_prices",
+})
+# Attributes of a year that are totals of the whole run
+_WHOLE_RUN_ATTRS = frozenset({
+    "total_cost", "total_generation", "total_demand", "renewable_penetration",
+    "co2_emissions", "load_shed", "transmission_losses",
 })
 # Special: root layout is ``[T, N]`` (legacy transpose bug — per-system
 # block was written as ``[N, T]``). The proxy emulates the per-system
@@ -448,7 +488,7 @@ def orient_to_node_hours(arr: "np.ndarray", n_hours: Optional[int]) -> "np.ndarr
     downstream node-axis slices and per-hour sums act on the right axis.
 
     The naive "assume (nodes, hours)" layout only breaks when a run has more
-    nodes than hours (e.g. all of Japan: 72 nodes > 24 h): demand then gets
+    nodes than hours (e.g. 72 nodes > 24 h): demand then gets
     summed over hours and truncated to the first ``n_hours`` nodes, which
     inflated the load-shed share to 184 % instead of the true 69 %.
     """
@@ -497,13 +537,26 @@ def _demand_node_hours(sc):
     return demand_node_hours(sc["demand"], _scenario_hours(sc))
 
 
-def _system_node_range(
-    h5f: h5py.File, base_prefix: str
-) -> Optional[tuple[int, int]]:
-    """Return the ``[lo, hi)`` global-node index range owned by the
-    system behind ``base_prefix`` (e.g. ``"systems/Cuba"``). ``None``
-    means no slicing applies (single-system run, or layout attrs
-    missing)."""
+def _system_prefixes(h5f: h5py.File) -> dict[str, str]:
+    """The systems of a results file with the ``base_prefix`` that selects
+    each one's view. Empty when the file does not name them. A run of one
+    system has no view apart from the whole file (the names of its units
+    carry no system prefix to tell them by): its prefix is ``""``."""
+    names = h5f.attrs.get("subsystem_names")
+    if names is None:
+        names = list(h5f["systems"]) if "systems" in h5f else []
+    names = [n.decode() if isinstance(n, bytes) else str(n) for n in names]
+    return {name: "" if len(names) == 1 and f"systems/{name}" not in h5f
+            else f"systems/{name}" for name in names}
+
+
+def _system_nodes(h5f: h5py.File, base_prefix: str) -> Optional["np.ndarray"]:
+    """Global indices, in increasing order, of the nodes of the system
+    behind ``base_prefix`` (e.g. ``"systems/Mainland"``): its own, which are
+    consecutive, and those of its development zones, which come after the
+    nodes of every system (``zone_node_subsystem``; older files do not say
+    whose they are). ``None`` means no slicing applies (single-system run,
+    or layout attrs missing)."""
     if not base_prefix:
         return None
     name = base_prefix.split("/")[-1]
@@ -518,7 +571,21 @@ def _system_node_range(
         i = names.index(name)
     except ValueError:
         return None
-    return (int(offs[i]), int(offs[i]) + int(counts[i]))
+    own = np.arange(int(offs[i]), int(offs[i]) + int(counts[i]))
+    zones = np.atleast_1d(a.get("zone_node_subsystem", []))
+    return np.concatenate([own, int(np.sum(counts)) + np.flatnonzero(zones == i)])
+
+
+def _read_nodes(ds, nodes: "np.ndarray", axis: int = 0) -> "np.ndarray":
+    """The rows (``axis`` 0) or columns (1) of *ds* at *nodes* (increasing),
+    read as one block and then picked."""
+    nodes = nodes[nodes < ds.shape[axis]]
+    if not nodes.size:
+        block = slice(0, 0)
+    else:
+        block = slice(int(nodes[0]), int(nodes[-1]) + 1)
+    arr = ds[block] if axis == 0 else ds[:, block]
+    return arr if arr.shape[axis] == nodes.size else np.take(arr, nodes - nodes[0], axis=axis)
 
 
 def _tech_belongs_to_system(tech_name: str, system_name: str) -> bool:
@@ -536,24 +603,23 @@ class _SlicedDatasetView:
     """h5py.Dataset proxy that slices node axes on read.
 
     ``mode`` selects the slicing rule:
-    - ``"axis0"``: ``arr[lo:hi, ...]``
-    - ``"both"``:  ``arr[lo:hi, lo:hi, ...]``
-    - ``"rooftop"``: ``arr[:, lo:hi].T`` (root is ``[T, N]``)
+    - ``"axis0"``: ``arr[nodes, ...]``
+    - ``"both"``:  ``arr[nodes, :, ...][:, nodes, ...]``
+    - ``"rooftop"``: ``arr[:, nodes].T`` (root is ``[T, N]``)
     - ``"none"``: no slicing (time-only or scalar datasets).
     """
 
-    __slots__ = ("_ds", "_lo", "_hi", "_mode")
+    __slots__ = ("_ds", "_nodes", "_mode")
 
-    def __init__(self, ds, lo: int, hi: int, mode: str):
+    def __init__(self, ds, nodes: np.ndarray, mode: str):
         self._ds = ds
-        self._lo = lo
-        self._hi = hi
+        self._nodes = nodes
         self._mode = mode
 
     @property
     def shape(self):
         s = self._ds.shape
-        n = self._hi - self._lo
+        n = len(self._nodes)
         if self._mode == "axis0":
             return (n,) + s[1:]
         if self._mode == "both":
@@ -579,11 +645,11 @@ class _SlicedDatasetView:
 
     def _materialise(self):
         if self._mode == "axis0":
-            return self._ds[self._lo:self._hi]
+            return _read_nodes(self._ds, self._nodes)
         if self._mode == "both":
-            return self._ds[self._lo:self._hi, self._lo:self._hi]
+            return _read_nodes(_read_nodes(self._ds, self._nodes), self._nodes, axis=1)
         if self._mode == "rooftop":
-            return self._ds[:, self._lo:self._hi].T
+            return _read_nodes(self._ds, self._nodes, axis=1).T
         return self._ds[...]
 
     def __getitem__(self, key):
@@ -608,12 +674,11 @@ class _SlicedGroupView:
     system-owned techs and dataset children are returned as
     ``axis0``-sliced views."""
 
-    __slots__ = ("_g", "_lo", "_hi", "_sys", "_is_tech_group")
+    __slots__ = ("_g", "_nodes", "_sys", "_is_tech_group")
 
-    def __init__(self, g, lo: int, hi: int, sys_name: str, leaf_name: str):
+    def __init__(self, g, nodes: np.ndarray, sys_name: str, leaf_name: str):
         self._g = g
-        self._lo = lo
-        self._hi = hi
+        self._nodes = nodes
         self._sys = sys_name
         self._is_tech_group = leaf_name in _TECH_GROUPS
 
@@ -652,8 +717,8 @@ class _SlicedGroupView:
             # Per-tech leaves in tech groups are [N, T]; otherwise
             # leave untouched.
             mode = "axis0" if self._is_tech_group else "none"
-            return _SlicedDatasetView(obj, self._lo, self._hi, mode)
-        return _SlicedGroupView(obj, self._lo, self._hi, self._sys, key)
+            return _SlicedDatasetView(obj, self._nodes, mode)
+        return _SlicedGroupView(obj, self._nodes, self._sys, key)
 
 
 class _SlicedScenarioView:
@@ -661,17 +726,25 @@ class _SlicedScenarioView:
     emulate the per-system mirror that used to live under
     ``/systems/{name}/detailed_results/{scenario}/``."""
 
-    __slots__ = ("_g", "_lo", "_hi", "_sys")
+    __slots__ = ("_g", "_nodes", "_sys")
 
-    def __init__(self, g, lo: int, hi: int, sys_name: str):
+    def __init__(self, g, nodes: np.ndarray, sys_name: str):
         self._g = g
-        self._lo = lo
-        self._hi = hi
+        self._nodes = nodes
         self._sys = sys_name
 
     @property
-    def attrs(self):
-        return self._g.attrs
+    def attrs(self) -> dict:
+        """The year's attributes without the totals of the whole run, and
+        with the system's own renewable target where the run has one."""
+        attrs = {k: v for k, v in self._g.attrs.items() if k not in _WHOLE_RUN_ATTRS}
+        own = dict(zip(
+            (n.decode() if isinstance(n, bytes) else str(n)
+             for n in attrs.get("master_re_target_systems", ())),
+            attrs.get("master_re_target_by_system", ())))
+        if self._sys in own:
+            attrs["master_re_target"] = float(own[self._sys])
+        return attrs
 
     @property
     def name(self):
@@ -698,12 +771,12 @@ class _SlicedScenarioView:
             return self[head][rest]
         if key == "electricity_prices":
             # Derive per-system average from nodal_electricity_prices
-            # sliced to this system's node range, so the time series
+            # at this system's nodes, so the time series
             # reflects the subsystem's price (not the global average).
             if "nodal_electricity_prices" in self._g:
                 nep = self._g["nodal_electricity_prices"]
-                if nep.ndim == 2 and nep.shape[0] >= self._hi:
-                    sl = nep[self._lo:self._hi, :]
+                if nep.ndim == 2 and nep.shape[0] > self._nodes[-1]:
+                    sl = _read_nodes(nep, self._nodes)
                     avg = np.nan_to_num(sl, nan=0.0).mean(axis=0)
                     # A step of a failed dispatch window is NaN at every
                     # node: it stays NaN, not a price of 0
@@ -715,7 +788,7 @@ class _SlicedScenarioView:
         if (key == "demand" and isinstance(obj, _DATASET_T)
                 and demand_is_step_major(obj, _scenario_hours(self._g))):
             # Old file with (hours, nodes) demand: the node axis is axis 1.
-            return _ArrayShim(obj[()][:, self._lo:self._hi].T)
+            return _ArrayShim(_read_nodes(obj, self._nodes, axis=1).T)
         if isinstance(obj, _DATASET_T):
             if key in _SLICE_AXIS0_DATASETS:
                 # Downgrade to no-slicing for legacy 1D layouts where the
@@ -728,8 +801,8 @@ class _SlicedScenarioView:
                 mode = "rooftop"
             else:
                 mode = "none"
-            return _SlicedDatasetView(obj, self._lo, self._hi, mode)
-        return _SlicedGroupView(obj, self._lo, self._hi, self._sys, key)
+            return _SlicedDatasetView(obj, self._nodes, mode)
+        return _SlicedGroupView(obj, self._nodes, self._sys, key)
 
 
 # Type tuples are populated at the end of the slicing-helper block,
@@ -743,22 +816,20 @@ def _open_scenario(h5f: h5py.File, base_prefix: str, sc_key: str):
     Falls back to the legacy per-system mirror when present, so old
     result files keep working unchanged. Either way its per-node arrays
     and per-unit groups hold this system's nodes only: readers must not
-    slice them again with ``_system_node_range`` (a global node range)."""
+    slice them again with ``_system_nodes`` (global node indices)."""
     if not base_prefix:
         return h5f["detailed_results"][sc_key]
     legacy = f"{base_prefix}/detailed_results"
     if legacy in h5f and sc_key in h5f[legacy]:
         return h5f[legacy][sc_key]
-    rng = _system_node_range(h5f, base_prefix)
-    if rng is None or "detailed_results" not in h5f or sc_key not in h5f["detailed_results"]:
+    nodes = _system_nodes(h5f, base_prefix)
+    if nodes is None or "detailed_results" not in h5f or sc_key not in h5f["detailed_results"]:
         # Single-system run, or root data missing — read root straight.
         if "detailed_results" in h5f and sc_key in h5f["detailed_results"]:
             return h5f["detailed_results"][sc_key]
         raise KeyError(sc_key)
     name = base_prefix.split("/")[-1]
-    return _SlicedScenarioView(
-        h5f["detailed_results"][sc_key], rng[0], rng[1], name
-    )
+    return _SlicedScenarioView(h5f["detailed_results"][sc_key], nodes, name)
 
 
 def _open_system_config(h5f: h5py.File, base_prefix: str):
@@ -778,8 +849,8 @@ def _open_system_config(h5f: h5py.File, base_prefix: str):
     if "system_configuration" not in h5f:
         return None
     name = base_prefix.split("/")[-1]
-    rng = _system_node_range(h5f, base_prefix)
-    return _SystemConfigView(h5f["system_configuration"], name, rng)
+    return _SystemConfigView(h5f["system_configuration"], name,
+                             _system_nodes(h5f, base_prefix))
 
 
 class _FilteredConfigGroup:
@@ -892,14 +963,13 @@ class _FilteredConfigGroup:
 
 class _SlicedNodesGroup:
     """Proxy for ``system_configuration/nodes`` that slices the
-    coordinate / name arrays to this system's node range."""
+    coordinate / name arrays to this system's nodes."""
 
-    __slots__ = ("_g", "_lo", "_hi")
+    __slots__ = ("_g", "_nodes")
 
-    def __init__(self, g, lo: int, hi: int):
+    def __init__(self, g, nodes: np.ndarray):
         self._g = g
-        self._lo = lo
-        self._hi = hi
+        self._nodes = nodes
 
     @property
     def attrs(self):
@@ -912,7 +982,7 @@ class _SlicedNodesGroup:
                 return self._n if key == "num_nodes" else None
             def __contains__(self, key):
                 return key == "num_nodes"
-        return _A(self._hi - self._lo)
+        return _A(len(self._nodes))
 
     def __contains__(self, key):
         return key in self._g
@@ -925,7 +995,7 @@ class _SlicedNodesGroup:
 
     def __getitem__(self, key):
         ds = self._g[key]
-        return _ArrayShim(ds[self._lo:self._hi])
+        return _ArrayShim(_read_nodes(ds, self._nodes))
 
 
 class _SystemConfigView:
@@ -940,12 +1010,12 @@ class _SystemConfigView:
         "battery_technologies": ("battery_technology", "num_battery_technologies"),
     }
 
-    __slots__ = ("_g", "_sys", "_rng")
+    __slots__ = ("_g", "_sys", "_nodes")
 
-    def __init__(self, g, sys_name: str, rng):
+    def __init__(self, g, sys_name: str, nodes: Optional[np.ndarray]):
         self._g = g
         self._sys = sys_name
-        self._rng = rng
+        self._nodes = nodes
 
     @property
     def attrs(self):
@@ -965,8 +1035,8 @@ class _SystemConfigView:
         if key in self._SECTIONS:
             singular, num_attr = self._SECTIONS[key]
             return _FilteredConfigGroup(obj, self._sys, singular, num_attr)
-        if key == "nodes" and self._rng is not None:
-            return _SlicedNodesGroup(obj, self._rng[0], self._rng[1])
+        if key == "nodes" and self._nodes is not None:
+            return _SlicedNodesGroup(obj, self._nodes)
         return obj
 
 
@@ -975,7 +1045,7 @@ def _open_summary_results(h5f: h5py.File, base_prefix: str):
 
     Returns the legacy per-system group when present. When absent,
     aggregates the relevant scalars on-the-fly from the root
-    detailed_results sliced to the system's node range, and returns
+    detailed_results at the system's nodes, and returns
     them as a dict-like ``_SyntheticSummary`` shim."""
     if not base_prefix:
         return h5f["summary_results"] if "summary_results" in h5f else None
@@ -984,11 +1054,11 @@ def _open_summary_results(h5f: h5py.File, base_prefix: str):
         return h5f[legacy]
     if "summary_results" not in h5f:
         return None
-    rng = _system_node_range(h5f, base_prefix)
-    if rng is None:
+    nodes = _system_nodes(h5f, base_prefix)
+    if nodes is None:
         return h5f["summary_results"]
     name = base_prefix.split("/")[-1]
-    return _SyntheticSummary(h5f, rng[0], rng[1], name)
+    return _SyntheticSummary(h5f, nodes, name)
 
 
 # ──────────────────────────────────────────────────────────────
@@ -1164,10 +1234,9 @@ class _SyntheticSummary:
     ``loss_of_load``, ``total_cost`` (the last is a copy of the
     system-wide cost since cost is not separable per-system here)."""
 
-    def __init__(self, h5f, lo: int, hi: int, sys_name: str):
+    def __init__(self, h5f, nodes: np.ndarray, sys_name: str):
         self._h5f = h5f
-        self._lo = lo
-        self._hi = hi
+        self._nodes = nodes
         self._sys = sys_name
         self._cache: dict = {}
 
@@ -1215,14 +1284,14 @@ class _SyntheticSummary:
             if key == "co2_emissions":
                 if "CO2_emissions" not in sc:
                     vals.append(0.0); continue
-                arr = sc["CO2_emissions"][self._lo:self._hi]
+                arr = _read_nodes(sc["CO2_emissions"], self._nodes)
                 # steps of a failed dispatch window are NaN
-                vals.append(float(np.nansum(arr)))
+                vals.append(float(np.nansum(arr)) * _get_temporal_res(self._h5f))
             elif key == "loss_of_load":
                 if "loss_load" not in sc:
                     vals.append(0.0); continue
-                arr = sc["loss_load"][self._lo:self._hi]
-                vals.append(float(np.nansum(arr)))
+                arr = _read_nodes(sc["loss_load"], self._nodes)
+                vals.append(float(np.nansum(arr)) * _get_temporal_res(self._h5f))
             elif key == "renewable_penetration":
                 vals.append(self._renewable_penetration_for(sc))
         return np.asarray(vals)
@@ -1307,7 +1376,7 @@ class _SyntheticSummary:
             if not _tech_belongs_to_system(name, self._sys):
                 continue
             ds = g[name]
-            arr = ds[self._lo:self._hi]
+            arr = _read_nodes(ds, self._nodes)
             tot = float(np.nansum(np.clip(arr, 0, None)))
             all_total += tot
             if re_lookup is not None:
@@ -1626,7 +1695,7 @@ def _build_gen_tech_map(
     that pre-date the ``technology`` field) or render them raw.
     """
     # Step 1: index techs by the short key (``key`` is system-scoped
-    # like ``Cuba__tech_wind``; the generator's ``technology`` attr
+    # like ``Mainland__tech_wind``; the generator's ``technology`` attr
     # carries just ``tech_wind``). Also indexes the full prefixed key
     # so a generator that happens to store the long form still resolves.
     techs: dict[str, dict] = {}
@@ -1649,7 +1718,7 @@ def _build_gen_tech_map(
             if isinstance(ttype, bytes):
                 ttype = ttype.decode()
             # Strip the system prefix from the display label
-            # ("Cuba/Wind Turbine" → "Wind Turbine") so identical
+            # ("Mainland/Wind Turbine" → "Wind Turbine") so identical
             # technologies across systems collapse into one legend
             # entry in cross-system charts.
             display = str(name).split("/", 1)[-1] if "/" in str(name) else str(name)
@@ -1670,9 +1739,9 @@ def _build_gen_tech_map(
             techs[key] = info
 
     # Step 2: walk every generator/battery and resolve its tech entry.
-    # We index by BOTH the original name (``Cuba/Generator node/6225271924``)
+    # We index by BOTH the original name (``Mainland/Generator node/6225271924``)
     # AND the display form produced by ``_load_gen_data`` when the
-    # name contains slashes (``Cuba - Generator node - 6225271924``).
+    # name contains slashes (``Mainland - Generator node - 6225271924``).
     # h5py uses ``/`` as a path separator, so generators with slashes
     # in their name are written as nested groups and the loader
     # reconstructs the label with ``" - "``. Without indexing both,
@@ -1713,7 +1782,7 @@ def _build_gen_tech_map(
 
     # Step 3: also index every TechnologyConfig by its full name so
     # synthesised series the runner writes as "Investment {tech.name}"
-    # (e.g. "Investment Cuba - Wind Turbine" — see runner's investment
+    # (e.g. "Investment Mainland - Wind Turbine" — see runner's investment
     # block) can be resolved via the "Investment " prefix stripper in
     # ``_resolve_gen_tech``.
     for src in (tech_configs or [], bat_tech_configs or []):
@@ -1795,7 +1864,7 @@ def _aggregate_by_technology(
     gen_data: dict[str, np.ndarray], tres: int, resolution: str = "monthly",
     gen_tech_map: dict[str, dict] | None = None,
 ) -> dict[str, np.ndarray]:
-    """Aggregate generation data by technology.
+    """Energy (MWh) generated per technology.
 
     Takes ``{gen_name: array}`` and returns
     ``{tech_label: summed_aggregated_array}``. When ``gen_tech_map``
@@ -1814,7 +1883,7 @@ def _aggregate_by_technology(
         else:
             label, _ = _canonical_tech_name(name)
         total = _sum_nodes(arr) if arr.ndim >= 2 else arr
-        agg = _aggregate(total, resolution, tres)
+        agg = _energy(total, resolution, tres)
         if label in tech_agg:
             ml = min(len(tech_agg[label]), len(agg))
             tech_agg[label][:ml] += agg[:ml]
@@ -1901,12 +1970,12 @@ def _attr_node_values(val) -> np.ndarray:
         return np.zeros(0)
 
 
-def _config_mw(cfg: dict, key: str, rng) -> float:
+def _config_mw(cfg: dict, key: str, nodes: Optional[np.ndarray]) -> float:
     """``cfg[key]`` (a per-node list over every system's nodes) summed over
-    the node range ``rng`` of a subsystem (all nodes when None)."""
+    the *nodes* of a subsystem (all nodes when None)."""
     mw = _attr_node_values(cfg.get(key, 0.0))
-    if rng is not None and mw.size >= rng[1]:
-        mw = mw[rng[0]:rng[1]]
+    if nodes is not None and mw.size > nodes[-1]:
+        mw = mw[nodes]
     return float(mw.sum())
 
 
@@ -1920,11 +1989,11 @@ def _gen_capacity_in_service(h5f: h5py.File, base_prefix: str, sc) -> float:
         return 0.0
     grp = sc["generation"]
     resolve = _gen_config_resolver(h5f, base_prefix)
-    rng = _system_node_range(h5f, base_prefix)
+    nodes = _system_nodes(h5f, base_prefix)
     total = 0.0
     for gi, name in enumerate(_load_gen_data(sc)):
         total += _config_mw(resolve(name, gi, power_in_service(grp, name)),
-                            "rated_power", rng)
+                            "rated_power", nodes)
     return total
 
 
@@ -2519,7 +2588,7 @@ class GenerationMixChart(QWidget):
             total_cost_by_year: list[float] = []
             master_re_targets: list[float] = []
             # Battery operation data entries are named after their
-            # battery technology ("Investment Cuba - Li-ion Battery");
+            # battery technology ("Investment Mainland - Li-ion Battery");
             # collect them so the operation series can inherit the
             # configured battery-technology colour.
             battery_entry_names: set[str] = set()
@@ -2534,7 +2603,7 @@ class GenerationMixChart(QWidget):
                 _load_bat_tech_configs(h5f, "") if _is_per_system else bat_tech_configs
             )
             # Tech-name → info for investment-series lookups (full
-            # display name like "Cuba/Solar PV"). Same shape as the
+            # display name like "Mainland/Solar PV"). Same shape as the
             # entries in ``gen_tech_map``. Derived label index lets
             # us look up by short canonical label too.
             tech_name_to_info = _build_tech_label_index(
@@ -2570,7 +2639,7 @@ class GenerationMixChart(QWidget):
                         for bname, arr in bat.items():
                             battery_entry_names.add(bname)
                             t = _sum_nodes(arr) if arr.ndim >= 2 else arr
-                            m = np.array(_aggregate(t, "monthly", tres))
+                            m = np.array(_energy(t, "monthly", tres))
                             if year_total is None:
                                 year_total = m
                             else:
@@ -2586,7 +2655,7 @@ class GenerationMixChart(QWidget):
                     for bname, arr in bat_spill.items():
                         battery_entry_names.add(bname)
                         t = _sum_nodes(arr) if arr.ndim >= 2 else arr
-                        m = np.array(_aggregate(t, "monthly", tres))
+                        m = np.array(_energy(t, "monthly", tres))
                         if year_spill is None:
                             year_spill = m
                         else:
@@ -2600,13 +2669,13 @@ class GenerationMixChart(QWidget):
                     if ev_key in sc:
                         ev_arr = sc[ev_key][:]
                         t = _sum_nodes(ev_arr) if ev_arr.ndim >= 2 else ev_arr
-                        m = _aggregate(t, "monthly", tres)
+                        m = _energy(t, "monthly", tres)
                         all_gen.setdefault(ev_label, []).extend(m.tolist())
 
                 if "curtailment" in sc:
                     curt = sc["curtailment"][:]
                     ct = _sum_nodes(curt) if curt.ndim >= 2 else curt
-                    cm = _aggregate(ct, "monthly", tres)
+                    cm = _energy(ct, "monthly", tres)
                     all_gen.setdefault("Curtailment", []).extend(cm.tolist())
 
                 for rkey, rlabel in [("reserve_dynamic", "Dynamic reserve"),
@@ -2614,20 +2683,20 @@ class GenerationMixChart(QWidget):
                     if rkey in sc:
                         rd = sc[rkey][:]
                         rt = _sum_nodes(rd) if rd.ndim >= 2 else rd
-                        rm = _aggregate(rt, "monthly", tres)
+                        rm = _energy(rt, "monthly", tres)
                         all_gen.setdefault(rlabel, []).extend(rm.tolist())
 
                 if "demand" in sc:
                     dem = _demand_node_hours(sc)
                     dt = _sum_nodes(dem) if dem.ndim >= 2 else dem
-                    dm = _aggregate(dt, "monthly", tres)
+                    dm = _energy(dt, "monthly", tres)
                     demand_all.extend(dm.tolist())
                     months_this_year = max(months_this_year, len(dm))
 
                 if "rooftop_generation" in sc:
                     rg = sc["rooftop_generation"][:]
                     rgt = _sum_nodes(rg) if rg.ndim >= 2 else rg
-                    rgm = _aggregate(rgt, "monthly", tres)
+                    rgm = _energy(rgt, "monthly", tres)
                     all_gen.setdefault("Solar rooftop", []).extend(rgm.tolist())
 
                 if months_this_year == 0:
@@ -2726,7 +2795,7 @@ class GenerationMixChart(QWidget):
 
         # Battery operation series inherit the configured colour of the
         # battery technology that produced them. The data entries are
-        # named after the tech ("Investment Cuba - Li-ion Battery"), so
+        # named after the tech ("Investment Mainland - Li-ion Battery"), so
         # we resolve them through gen_tech_map (which indexes battery
         # techs by name). Charge is a lighter shade and spillage darker,
         # derived from the same config colour so the three read
@@ -2867,7 +2936,8 @@ class GenerationMixChart(QWidget):
             "negative_series": negative_series,
             "demand_gwh": (demand_array / 1000).tolist() if demand_array is not None else None,
             "operational_re_pct": re_pen.tolist(),
-            "re_target_pct": re_target_arr.tolist(),
+            # A year without a target is a gap in the line, not a 0 %
+            "re_target_pct": [v if v > 0 else None for v in re_target_arr.tolist()],
             "investments": inv_series,
             "retirements": ret_series,
             "cost_musd_by_year": list(total_cost_by_year[:n_years]),
@@ -3111,7 +3181,7 @@ class BatteryHeatmapChart(QWidget):
                 # Subplot a) is now discharge-only — "how much energy
                 # the batteries actually delivered each month", easier
                 # to read than the prior signed net flow.
-                monthly = _aggregate(total_d, "monthly", tres)
+                monthly = _energy(total_d, "monthly", tres)
                 if len(monthly) > 0:
                     if len(monthly) < 12:
                         monthly = np.pad(monthly, (0, 12 - len(monthly)),
@@ -3373,9 +3443,9 @@ class BatteryOperationChart(QWidget):
                 c_total = _total(charge_d)
                 d_total = _total(discharge_d)
                 s_total = _total(spillage_d)
-                c_agg = _aggregate(c_total, self._resolution, tres) / 1e3
-                d_agg = _aggregate(d_total, self._resolution, tres) / 1e3
-                s_agg = _aggregate(s_total, self._resolution, tres) / 1e3
+                c_agg = _energy(c_total, self._resolution, tres) / 1e3
+                d_agg = _energy(d_total, self._resolution, tres) / 1e3
+                s_agg = _energy(s_total, self._resolution, tres) / 1e3
                 # Pad shorter series so all three line up — same reason
                 # as the single-year version: a missing spillage series
                 # would otherwise collapse the year's block to length 1.
@@ -4556,6 +4626,7 @@ class InterNodeFlowsChart(QWidget):
         single UC year scenario."""
         year_range = kw.get("year_range")
         with _open_h5(h5_path) as h5f:
+            tres = _get_temporal_res(h5f)
             node_names = _get_node_names(h5f, bp)
             scenarios = list(_sorted_scenarios(h5f, bp))
             if not scenarios:
@@ -4606,7 +4677,7 @@ class InterNodeFlowsChart(QWidget):
         return {
             "mode": "uc",
             "year": int(year),
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "nodes": nodes_payload,
         }
 
@@ -5122,8 +5193,8 @@ def _build_mga_bundle(h5f, base_prefix: str) -> dict:
     #   * "tech_node" — one column per (technology, node) cell that any
     #                   alternative actually used > 1 MW; surfaces the
     #                   spatial substitution that the "tech" view hides
-    #                   (e.g., is Alt A putting Solar PV in Cuba vs Alt B
-    #                   in Holguín?)
+    #                   (e.g., is Alt A putting Solar PV in one node vs Alt B
+    #                   in another?)
     df_alt_order = list(range(n_alts))
     df_alt_links: list[dict] = []
     df_alt_max_h = 0.0
@@ -6896,20 +6967,6 @@ class RevenueProfitabilityChart(QWidget):
 
     # ── Payload builder ──────────────────────────────────────────
 
-    @staticmethod
-    def _walk_selling_prices(grp, prefix=""):
-        """Recursively yield (full_name, attrs) for every leaf group that
-        carries a ``prices_weights`` dataset (i.e. an actual generator)."""
-        for k in grp:
-            item = grp[k]
-            if not isinstance(item, _GROUP_T):
-                continue
-            full = f"{prefix}/{k}" if prefix else k
-            if "prices_weights" in item:
-                yield full, dict(item.attrs)
-            else:
-                yield from RevenueProfitabilityChart._walk_selling_prices(item, full)
-
     def _build_payload(self, h5_path: Path, years: list[int], **kw) -> dict:
         bp = kw.get("base_prefix", "")
         # {year: {fuel_bucket: {revenue_$, gen_mwh}}}
@@ -6955,16 +7012,13 @@ class RevenueProfitabilityChart(QWidget):
                 sc = _open_scenario(h5f, bp, sc_key)
                 year_buckets: dict[str, dict[str, float]] = {}
 
-                if "technology_selling_prices" in sc:
-                    for name, attrs in self._walk_selling_prices(sc["technology_selling_prices"]):
-                        rev = float(attrs.get("total_revenue", 0.0))
-                        gen = float(attrs.get("total_generation", 0.0))
-                        bucket, color = _resolve_bucket(name)
-                        b = year_buckets.setdefault(bucket, {"revenue": 0.0, "gen_mwh": 0.0})
-                        b["revenue"] += rev
-                        b["gen_mwh"] += gen
-                        if bucket not in bucket_color:
-                            bucket_color[bucket] = color
+                for name, rev, gen in _unit_sales(sc, _get_temporal_res(h5f)):
+                    bucket, color = _resolve_bucket(name)
+                    b = year_buckets.setdefault(bucket, {"revenue": 0.0, "gen_mwh": 0.0})
+                    b["revenue"] += rev
+                    b["gen_mwh"] += gen
+                    if bucket not in bucket_color:
+                        bucket_color[bucket] = color
 
                 for name, (_, _, costed, cost) in _unit_energy_and_cost(sc, False):
                     bucket, _color = _resolve_bucket(name)
@@ -7548,18 +7602,6 @@ class CashFlowChart(QWidget):
         self._view.page().printToPdf(str(file_path))
 
     @staticmethod
-    def _walk_selling_prices(grp, prefix=""):
-        for k in grp:
-            item = grp[k]
-            if not isinstance(item, _GROUP_T):
-                continue
-            full = f"{prefix}/{k}" if prefix else k
-            if "prices_weights" in item:
-                yield full, dict(item.attrs)
-            else:
-                yield from CashFlowChart._walk_selling_prices(item, full)
-
-    @staticmethod
     def _scalar_avg_cost(value) -> float:
         """Coerce gen_config cost fields (scalar, list, np array, string)
         into a single non-negative average."""
@@ -7613,11 +7655,7 @@ class CashFlowChart(QWidget):
                 yr_list.append(int(year))
 
                 # Revenue
-                year_rev = 0.0
-                if "technology_selling_prices" in sc:
-                    for _name, attrs in self._walk_selling_prices(sc["technology_selling_prices"]):
-                        year_rev += float(attrs.get("total_revenue", 0.0))
-                revenue.append(year_rev)
+                revenue.append(sum(usd for _, usd, _ in _unit_sales(sc, tres)))
 
                 # Fuel cost & CO₂ cost from generation × per-gen rates
                 gen_data = _load_gen_data(sc)
@@ -8007,6 +8045,9 @@ class SystemMetricsEvolutionChart(QWidget):
         # Renewable penetration — prefer the summary value if exposed
         # in the scenario's attrs, otherwise compute from generation.
         re_attr = sc.attrs.get("renewable_penetration")
+        if isinstance(sc, _SlicedScenarioView):
+            re_attr = _SyntheticSummary(
+                h5f, sc._nodes, sc._sys)._renewable_penetration_for(sc._g)
         if re_attr is not None:
             try:
                 out["re_pen"] = float(re_attr) * 100.0
@@ -8025,8 +8066,16 @@ class SystemMetricsEvolutionChart(QWidget):
             if tot_g > 0:
                 out["re_pen"] = re_g / tot_g * 100.0
 
-        # System LCOE: total_cost / total generation (rough proxy).
+        # System LCOE: total_cost / total generation (rough proxy). One
+        # system of a joint run: the operating cost of its own units, as in
+        # the dashboard (the penalties are only known for the whole run).
         total_cost = sc.attrs.get("total_cost")
+        if isinstance(sc, _SlicedScenarioView):
+            from esfex.visualization.panels.dashboard_loader import DashboardLoader
+            cost = DashboardLoader({}, {})._per_system_cost(
+                h5f, base_prefix, int(sc.attrs.get("year", sc_key.split("_")[1])))
+            if cost is not None:
+                total_cost = cost["total"] - cost["investment_cost"]
         total_gen_mwh = 0.0
         gen_data = _load_gen_data(sc)
         for name, arr in gen_data.items():
@@ -8108,10 +8157,7 @@ class SystemMetricsEvolutionChart(QWidget):
             # scenarios we just iterated.
             for sc_key, year in _sorted_scenarios(h5f, bp):
                 sc = _open_scenario(h5f, bp, sc_key)
-                rev = 0.0
-                if "technology_selling_prices" in sc:
-                    for _name, attrs in self._walk_selling(sc["technology_selling_prices"]):
-                        rev += float(attrs.get("total_revenue", 0.0))
+                rev = sum(usd for _, usd, _ in _unit_sales(sc, tres))
                 inv = per_year_metrics.get(int(year), {}).get("inv_cost", 0.0) * 1e6
                 per_year_metrics.setdefault(int(year), {})["net_cf"] = (rev - inv) / 1e6
 
@@ -8166,17 +8212,6 @@ class SystemMetricsEvolutionChart(QWidget):
             "metrics": metrics_payload,
         }
 
-    @staticmethod
-    def _walk_selling(grp, prefix=""):
-        for k in grp:
-            item = grp[k]
-            if not isinstance(item, _GROUP_T):
-                continue
-            full = f"{prefix}/{k}" if prefix else k
-            if "prices_weights" in item:
-                yield full, dict(item.attrs)
-            else:
-                yield from SystemMetricsEvolutionChart._walk_selling(item, full)
 
 
 def _fmt_val(v: float) -> str:
@@ -8471,7 +8506,7 @@ class FlexReliabilityChart(QWidget):
         return {
             "mode": "uc",
             "year": int(year),
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "net_load_mw": [float(v) for v in net],
             "ramp_mw_h": [float(v) for v in ramp],
             "ramp_sorted_mw_h": [float(v) for v in ramp_sorted],
@@ -9332,7 +9367,7 @@ class UCHourlyPriceChart(QWidget):
             if "electricity_prices" not in sc:
                 return {"error": tr("results_charts.err_prices_missing_dual", name="electricity_prices")}
             sys_avg = sc["electricity_prices"][:]
-            hours = list(range(int(len(sys_avg))))
+            hours = _hours_of(len(sys_avg), _get_temporal_res(h5f))
             node_min = node_max = None
             if "nodal_electricity_prices" in sc:
                 nodal = sc["nodal_electricity_prices"][:]
@@ -9426,6 +9461,7 @@ class UCCommitmentHeatmapChart(QWidget):
         bp = kw.get("base_prefix", "")
         year_range = kw.get("year_range")
         with _open_h5(h5_path) as h5f:
+            tres = _get_temporal_res(h5f)
             scenarios = list(_sorted_scenarios(h5f, bp))
             if not scenarios:
                 return {"error": tr("results_charts.err_no_scenarios")}
@@ -9438,7 +9474,7 @@ class UCCommitmentHeatmapChart(QWidget):
             # Each entry is [nodes, hours]. Flatten to per-node rows but
             # only keep rows that actually commit (mix of 0s and 1s) so
             # the heatmap shows decisions, not always-on RE.
-            rng = _system_node_range(h5f, bp)
+            nodes = _system_nodes(h5f, bp)
             units: list[str] = []
             rows: list[list[int]] = []
             num_units: list[int] = []
@@ -9448,9 +9484,6 @@ class UCCommitmentHeatmapChart(QWidget):
                 arr = ds[:]
                 if arr.ndim < 2:
                     continue
-                # Already this system's nodes (_open_scenario); the label
-                # keeps the global node index
-                node_offset = rng[0] if rng is not None else 0
                 if n_hours == 0:
                     n_hours = arr.shape[1]
                 for n_i in range(arr.shape[0]):
@@ -9464,13 +9497,16 @@ class UCCommitmentHeatmapChart(QWidget):
                         # Never on, or the same units online all along —
                         # not interesting for the commitment heatmap.
                         continue
-                    units.append(f"{gen_name} @ n{node_offset + n_i}")
+                    # Already this system's nodes (_open_scenario); the
+                    # label keeps the global node index
+                    node = n_i if nodes is None else int(nodes[n_i])
+                    units.append(f"{gen_name} @ n{node}")
                     rows.append([None if np.isnan(v) else int(v) for v in row])
-                    num_units.append(max(num_units_at(ds, node_offset + n_i),
+                    num_units.append(max(num_units_at(ds, node),
                                          int(r_max)))
         return {
             "year": int(year),
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "units": units,
             "status": rows,
             "num_units": num_units,
@@ -9539,6 +9575,7 @@ class UCDispatchStackChart(QWidget):
         bp = kw.get("base_prefix", "")
         year_range = kw.get("year_range")
         with _open_h5(h5_path) as h5f:
+            tres = _get_temporal_res(h5f)
             scenarios = list(_sorted_scenarios(h5f, bp))
             if not scenarios:
                 return {"error": tr("results_charts.err_no_scenarios")}
@@ -9616,7 +9653,7 @@ class UCDispatchStackChart(QWidget):
 
         return {
             "year": int(year),
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             # Keys are the fuel buckets of _tech_bucket_for_gen, shown
             # translated (the JS uses them as names and colour keys).
             "gen_by_tech": {
@@ -9770,6 +9807,7 @@ class UCLoadShedCurtailmentChart(QWidget):
         bp = kw.get("base_prefix", "")
         year_range = kw.get("year_range")
         with _open_h5(h5_path) as h5f:
+            tres = _get_temporal_res(h5f)
             scenarios = list(_sorted_scenarios(h5f, bp))
             if not scenarios:
                 return {"error": tr("results_charts.err_no_scenarios")}
@@ -9784,7 +9822,7 @@ class UCLoadShedCurtailmentChart(QWidget):
             # arrays are (nodes, hours); orient everything to (nodes, hours)
             # first (via the hour axis) so the node count and node-range slice
             # act on the right axis. Without this, a run with more nodes than
-            # hours (all of Japan: 72 nodes > 24 h) mis-reads demand.
+            # hours (e.g. 72 nodes > 24 h) mis-reads demand.
             # NB: sc[key] is a lazy ``_ArrayShim`` — it exposes ``.shape`` but
             # not ``.ndim``; derive the rank from the shape length.
             _nh = (int(sc["electricity_prices"].shape[0])
@@ -9818,20 +9856,20 @@ class UCLoadShedCurtailmentChart(QWidget):
         dem = _fit(dem)
 
         # Steps of a failed dispatch window are NaN: totals skip them
-        ls_cum = np.nancumsum(ls)
-        curt_cum = np.nancumsum(curt)
+        ls_cum = np.nancumsum(ls) * tres
+        curt_cum = np.nancumsum(curt) * tres
 
         return {
             "year": int(year),
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "load_shed_mw": [float(v) for v in ls],
             "curtailment_mw": [float(v) for v in curt],
             "load_shed_cum_mwh": [float(v) for v in ls_cum],
             "curtailment_cum_mwh": [float(v) for v in curt_cum],
-            "demand_total_mwh": float(np.nansum(dem)),
-            "load_shed_total_mwh": float(np.nansum(ls)),
+            "demand_total_mwh": float(np.nansum(dem)) * tres,
+            "load_shed_total_mwh": float(np.nansum(ls)) * tres,
             "load_shed_max_mw": _nan_stat(np.nanmax, ls),
-            "curtailment_total_mwh": float(np.nansum(curt)),
+            "curtailment_total_mwh": float(np.nansum(curt)) * tres,
             "curtailment_max_mw": _nan_stat(np.nanmax, curt),
         }
 
@@ -9906,13 +9944,14 @@ class UCMarginalTechChart(QWidget):
         bp = kw.get("base_prefix", "")
         year_range = kw.get("year_range")
         with _open_h5(h5_path) as h5f:
+            tres = _get_temporal_res(h5f)
             scenarios = list(_sorted_scenarios(h5f, bp))
             if not scenarios:
                 return {"error": tr("results_charts.err_no_scenarios")}
             idx = _uc_select_year_idx(h5f, bp, year_range)
             sc_key, year = scenarios[idx]
             sc = _open_scenario(h5f, bp, sc_key)
-            rng = _system_node_range(h5f, bp)
+            nodes = _system_nodes(h5f, bp)
 
             unit_config = _gen_config_resolver(h5f, bp)
             gen_data = _load_gen_data(sc)
@@ -9991,7 +10030,7 @@ class UCMarginalTechChart(QWidget):
                 mc = _attr_scalar(cfg, "maintenance_cost")
                 var_costs[gi] = fc + mc
                 # MW in service, fall back to observed max.
-                rp = _config_mw(cfg, "rated_power", rng)
+                rp = _config_mw(cfg, "rated_power", nodes)
                 rated[gi] = rp if rp > 0 else _nan_stat(np.nanmax, gen_total[gi, :])
                 techs.append(_tech_bucket_for_gen(cfg, gname))
 
@@ -10049,11 +10088,11 @@ class UCMarginalTechChart(QWidget):
         # Count hours per tech.
         hours_marginal = {}
         for lbl in unique_techs:
-            hours_marginal[lbl] = int(((marginal_idx == label_to_idx[lbl]) & ~failed).sum())
+            hours_marginal[lbl] = int(((marginal_idx == label_to_idx[lbl]) & ~failed).sum()) * tres
 
         return {
             "year": int(year),
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "tech_indices": list(range(len(unique_techs))),
             # Buckets and "Load shed" shown translated; the JS matches
             # hours_marginal keys against tech_labels, so both use it.
@@ -10128,6 +10167,7 @@ class UCPriceDurationChart(QWidget):
         bp = kw.get("base_prefix", "")
         year_range = kw.get("year_range")
         with _open_h5(h5_path) as h5f:
+            tres = _get_temporal_res(h5f)
             scenarios = list(_sorted_scenarios(h5f, bp))
             if not scenarios:
                 return {"error": tr("results_charts.err_no_scenarios")}
@@ -10151,7 +10191,7 @@ class UCPriceDurationChart(QWidget):
         source_x = np.linspace(0.0, 100.0, n)
         resampled = np.interp(pct, source_x, sorted_prices)
         p95 = float(np.percentile(prices, 95))
-        scarcity_hours = int((prices >= p95).sum())
+        scarcity_hours = int((prices >= p95).sum()) * tres
         return {
             "year": int(year),
             "sorted_prices": [float(v) for v in resampled],
@@ -10231,7 +10271,7 @@ class UCStorageSOCChart(QWidget):
             idx = _uc_select_year_idx(h5f, bp, year_range)
             sc_key, year = scenarios[idx]
             sc = _open_scenario(h5f, bp, sc_key)
-            rng = _system_node_range(h5f, bp)
+            nodes = _system_nodes(h5f, bp)
             tres = _get_temporal_res(h5f)
             bat_config = _bat_config_resolver(h5f, bp)
             soc = _load_bat_data(sc, "battery_soc")
@@ -10269,7 +10309,7 @@ class UCStorageSOCChart(QWidget):
             # (steps of a failed dispatch window are NaN)
             cap_mwh = _nan_stat(np.nanmax, soc_arr.sum(axis=0)) if soc_arr.size else 0.0
             if cap_mwh <= 0:
-                cap_mwh = _config_mw(bat_config(bname, bi), "capacity", rng)
+                cap_mwh = _config_mw(bat_config(bname, bi), "capacity", nodes)
             soc_total = soc_arr.sum(axis=0)[:n_hours]
             soc_pct = (
                 (soc_total / cap_mwh * 100.0) if cap_mwh > 0
@@ -10294,7 +10334,7 @@ class UCStorageSOCChart(QWidget):
 
         return {
             "year": int(year),
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "days": list(range(1, n_days + 1)),
             "batteries": bat_names,
             **out,
@@ -10414,7 +10454,7 @@ class UCNetLoadDurationChart(QWidget):
             "peak_demand_mw": float(demand_ok.max()),
             "peak_netload_mw": float(net_ok.max()),
             "min_netload_mw": float(net_ok.min()),
-            "hours_negative_netload": int((net_load < 0).sum()),
+            "pct_negative_netload": float((net_ok < 0).mean() * 100.0),
         }
 
 
@@ -10596,6 +10636,7 @@ class UCLMPByNodeChart(QWidget):
         bp = kw.get("base_prefix", "")
         year_range = kw.get("year_range")
         with _open_h5(h5_path) as h5f:
+            tres = _get_temporal_res(h5f)
             scenarios = list(_sorted_scenarios(h5f, bp))
             if not scenarios:
                 return {"error": tr("results_charts.err_no_scenarios")}
@@ -10605,12 +10646,12 @@ class UCLMPByNodeChart(QWidget):
             if "nodal_electricity_prices" not in sc:
                 return {"error": tr("results_charts.err_dataset_missing", name="nodal_electricity_prices")}
             nodal = np.asarray(sc["nodal_electricity_prices"][:], dtype=float)
-            rng = _system_node_range(h5f, bp)
+            nodes = _system_nodes(h5f, bp)
             if nodal.ndim != 2:
                 return {"error": tr("results_charts.err_dataset_not_2d", name="nodal_electricity_prices")}
             # Rows and node names are already this system's (_open_scenario,
             # _open_system_config); the fallback label keeps the global index
-            node_offset = rng[0] if rng is not None else 0
+            index = range(nodal.shape[0]) if nodes is None else nodes.tolist()
             # Try to pull node names from system_configuration.
             node_labels: list[str] = []
             sc_cfg = _open_system_config(h5f, bp)
@@ -10619,25 +10660,24 @@ class UCLMPByNodeChart(QWidget):
                         and "name" in sc_cfg["nodes"]:
                     names = sc_cfg["nodes"]["name"][:]
                     for i in range(nodal.shape[0]):
-                        gi = node_offset + i
                         if i < len(names):
                             v = names[i]
                             if isinstance(v, bytes):
                                 v = v.decode(errors="replace")
                             node_labels.append(str(v))
                         else:
-                            node_labels.append(_default_node_label(gi))
+                            node_labels.append(_default_node_label(index[i]))
             except Exception:
                 node_labels = []
             if not node_labels:
-                node_labels = [_default_node_label(node_offset + i) for i in range(nodal.shape[0])]
+                node_labels = [_default_node_label(index[i]) for i in range(nodal.shape[0])]
 
         if nodal.size == 0:
             return {"error": tr("results_charts.err_empty_lmp")}
 
         return {
             "year": int(year),
-            "hours": list(range(nodal.shape[1])),
+            "hours": _hours_of(nodal.shape[1], tres),
             "nodes": node_labels,
             "z": [[float(v) for v in row] for row in nodal],
             # mean over the dispatched steps (a failed window's are NaN)

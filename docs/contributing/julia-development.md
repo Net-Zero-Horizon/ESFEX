@@ -8,13 +8,13 @@ The Julia code lives in `src/esfex/julia/`:
 src/esfex/julia/
 ├── Project.toml              # Dependencies
 ├── Manifest.toml             # Lockfile
-├── build_sysimage.jl         # Used by `esfex precompile`
-├── precompile_workload.jl    # Workload traced into the sysimage
 ├── test/                     # runtests.jl + test Project.toml
 └── src/
     ├── ESFEX.jl              # Module entry point, solver factory, exports
     ├── types.jl              # Input, variable and result structs
     ├── user_constraints.jl   # Custom-constraint hooks (register_constraint_hook!)
+    ├── limit_bounds.jl       # A limit on one variable: its bound, or a row (limit_above!)
+    ├── solved_values.jl      # A solution read from the solver once (SolvedValues, row_duals)
     ├── transmission_dc.jl    # DC power flow
     ├── transmission_ac.jl    # AC power flow (Newton-Raphson), Y-bus
     ├── transmission_acopf.jl # ACOPF formulations (SOC, QC, SDP, NLP)
@@ -24,13 +24,18 @@ src/esfex/julia/
     ├── master_problem.jl     # Capacity expansion (single, multi-system, stochastic)
     ├── master_fuel.jl        # Fuel balance, fuel infrastructure and electrolyzers in the master
     ├── master_diagnostics.jl # Binding constraints, duals and paid slacks of the master
+    ├── line_limits.jl        # Line limits of the master: those a plan of two days expects, then those a flow passes
+    ├── battery_reserve.jl    # Energy behind the batteries' reserve, written when a solution lacks it
     ├── benders.jl            # Benders decomposition of the master problem
     ├── mga.jl                # MGA / SPORES near-optimal alternatives
     ├── electrolyzer.jl       # Stand-alone electrolyzer model (not used by a run)
     ├── dcopf_benchmark.jl    # Standalone DCOPF benchmark (solve_dcopf)
     ├── acopf_benchmark.jl    # Standalone ACOPF benchmark (solve_acopf)
-    └── log_forwarding.jl     # Julia logs to the Python logger
+    ├── log_forwarding.jl     # Julia logs to the Python logger
+    └── precompile_workload.jl # Example case planned and dispatched while the package is compiled
 ```
+
+Beside `src/`, `ext/` holds the package's extensions, `ESFEXPythonCallExt.jl` and `ESFEXGurobiExt.jl`: they add no function, only compiled code.
 
 ### Module Entry Point
 
@@ -48,6 +53,8 @@ module ESFEX
 
     include("types.jl")
     include("user_constraints.jl")
+    include("limit_bounds.jl")
+    include("solved_values.jl")
     include("transmission_dc.jl")
     include("transmission_ac.jl")
     include("transmission_acopf.jl")
@@ -71,10 +78,28 @@ module ESFEX
 end
 ```
 
-Solvers other than HiGHS are loaded lazily by `create_optimizer` (`_load_solver_module`), from ESFEX's Julia project or the optional-solver environment.
+Solvers other than HiGHS are loaded when a model asks for them: by the bridge before it calls Julia ([`load_solver_package()`](../api/bridge-julia-setup.md#load_solver_package)), or by `create_optimizer` (`_load_solver_module`), from ESFEX's Julia project or the optional-solver environment.
 
+### Compiled Package and Example Case
 
----
+The Python side loads the module as the package of the project (`using ESFEX`), and Julia keeps the package's compiled code in its depot ([Compiled package](../api/bridge-julia-setup.md#compiled-package)). After an edit of a `.jl` file under `src/`, the next start of Julia compiles the package again: a run, a Python test that starts Julia, the Julia test suite or `esfex precompile`.
+
+The last file of the module, `precompile_workload.jl`, holds an example case that is planned and dispatched while the package is compiled (`@compile_workload` of PrecompileTools), so that the code of those calls is in the cache. `ESFEX.run_precompile_workload()` runs it in a session, and the test suite checks that it ends optimal. Three rules keep it useful:
+
+- It calls what the Python adapters call, with their argument types and keywords, through `entry` (a call by `invokelatest`): a method is compiled for the types it is called with, and a call that the compiler resolves inside another function is not the method a call from Python needs.
+- It leaves nothing in the module: the block runs under a logger that drops its records and resets the state its solves set (`_HIGHS_SCHEDULER_THREADS`, `HIGHS_OPTIONS_KNOWN`). A new global that a solve fills must be reset there too.
+- A feature that most runs use and the example case does not is compiled at every start of those runs. When adding one, give the example case what it needs to reach it.
+
+The code between Python and Julia is compiled by a second example, `src/esfex/bridge/precompile_case.py`: a case of three nodes in Python that the extension for PythonCall plans and dispatches with the `Orchestrator` while it is compiled. `run_example(folder)` runs it in a session. The rule for a feature holds for it too. If it fails while Julia compiles, ESFEX loads with a warning (`the precompile workload from Python failed`) and the runs compile that code; `tests/test_precompile_case.py` checks that it runs.
+
+On the workstation where it was measured, compiling the package with its example case takes 85 s and the extension for PythonCall another 35 s; without the examples both take 24 s. To leave the examples out while editing the sources, create `src/esfex/julia/LocalPreferences.toml` (not tracked by git):
+
+```toml
+[ESFEX]
+precompile_workload = false
+```
+
+Runs then compile what they use as they go. Remove the file, or set the value to `true`, to compile the examples again.
 
 
 ## Type System
@@ -217,6 +242,13 @@ Use descriptive base names that include indices:
 
 # Avoid
 @constraint(model, ..., base_name = "c1")
+```
+
+In the code that builds the dispatch, a limit on one variable (`x <= limit`, `x >= limit`) is written with `limit_above!` or `limit_below!`, not with `@constraint`: where the limit holds no variable it becomes the bound of `x` in a dispatch model, which costs the solver nothing, and stays a row in the master's models, whose binding report reads its dual. The name is a function, so that it is only built when it is needed:
+
+```julia
+limit_above!(model, vars.gen_output[g, b, t], total_capacity * avail,
+             () -> "gen_max_g$(g)_b$(b)_t$(t)$(sfx)")
 ```
 
 ### Handling Inactive Units

@@ -34,7 +34,7 @@ Below the map, a tab widget holds **Run Output** (simulation output) and **Pytho
 ## Step 2: Create a New System
 
 1. Click **Add System** in the toolbar.
-2. Enter a name, for example `Cuba_Western_Grid`. System names must be unique; prefer underscores to spaces.
+2. Enter a name, for example `Western_Grid`. System names must be unique; prefer underscores to spaces.
 3. Click **OK**. The new system appears as a bold top-level item in the Element Tree, with its categories underneath (Nodes, Generators, Energy Storage, Transmission Lines, and so on). It already contains one node, "Node 0".
 
 Drawing mode buttons become enabled once a system exists. The new system is also added to Global Settings > Systems to Simulate.
@@ -50,7 +50,7 @@ A node is a geographic region (a substation area or load center). It holds deman
 
 1. Right-click **Nodes** under your system and select **Add Node**. Repeat until you have three nodes (Node 0, Node 1, Node 2).
 2. Click a node in the tree. In the **General** tab:
-    - **Name**: a readable name, e.g. "Havana".
+    - **Name**: a readable name, e.g. "Port City".
     - **Centroid (geographic reference)**: click **Place**, then click the map where the region is. Equipment and buses you place later are assigned to the node with the nearest centroid.
 3. In the **Demand** tab, click **Load CSV...** and choose the node's hourly demand file (CSV or Excel). For a file with several columns, the column number is the node index. All nodes must have the same number of hours. The **Forecast** button can generate a demand series instead.
 
@@ -199,7 +199,8 @@ Click the system name in the Element Tree. The form has three tabs.
 |-------|-------------|---------|
 | **Demand Scale (x)** | Multiplier applied to all demand | 1.0 |
 | **Discount Rate (frac)** | Discount rate for NPV | 0.05 |
-| **Target RE Penetration (frac)** | Final-year renewable share target | 0.80 |
+| **Last Year's RE Target (frac)** | Renewable share asked for in the last planned year | 0.80 |
+| **Targets by Year** | Table of years with the renewable share asked for in each, in place of the last year's | 2030: 0.40, 2050: 0.80 |
 | **Min / Max Annual Increment (frac)** | Bounds on the yearly RE increase | 0.01 / 0.10 |
 | **Enable CO2 Budget** | Activate the CO2 budget (on by default) | on |
 | **CO2 Annual Budget (tonnes/year)** | Maximum CO2 emissions per year | 500000 |
@@ -274,7 +275,7 @@ See [Global & System Settings](../gui/global-settings.md) for the power flow, Ma
 
 ## Step 12: Add More Systems (Multi-System Workflow)
 
-1. Click **Add System** in the toolbar and enter a name (e.g., "Isla_Juventud").
+1. Click **Add System** in the toolbar and enter a name (e.g., "Island").
 2. Build it with the same steps. All systems are shown on the map at once; clicking an element of a system makes that system active.
 
 ### Connecting Systems with Inter-System Links

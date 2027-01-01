@@ -125,3 +125,24 @@ def test_a_nodes_largest_bus_value_can_be_negative(tmp_path):
     assert out3[1].tolist() == [[-24.0, 10.0], [-14.0, 80.0]]
     # sums are as before
     assert orch._aggregate_buses_to_nodes(prices, "sum").tolist() == [[-32.0, 2.0], [-7.0, 40.0]]
+
+
+def test_the_capacities_of_an_alternative_are_per_node(tmp_path):
+    """With more buses than nodes the export wrote the sum of all of them
+    at the first node."""
+    orch = _orch(tmp_path)
+    orch.master_system = orch.master_system.model_copy(update={
+        "nodes": _make_system_config(num_nodes=2).nodes,
+        "buses": [BusConfig(bus_id=f"b{i}", parent_node=n) for i, n in enumerate((0, 0, 1))]})
+    orch._num_nodes = 2
+    orch._gen_names, orch._gen_fuels, orch._bat_names = ["Old"], ["Diesel"], []
+    path = tmp_path / "r.h5"
+    h5py.File(path, "w").close()
+    orch._export_mga_to_hdf5({
+        "num_alternatives": 1, "slack_fraction": 0.05, "optimal_cost": 1.0,
+        "alternatives": [{"alternative_id": 0, "is_optimal": True, "cost": 1.0,
+                          "diversity_objective": None,
+                          "cumulative_gen_capacity": {1: {1: [10.0, 5.0, 7.0]}}}],
+    }, [2025], path)
+    with h5py.File(path) as h5:
+        assert h5["mga/alternative_0/cumulative_gen_capacity"][:].tolist() == [[[15.0, 7.0]]]

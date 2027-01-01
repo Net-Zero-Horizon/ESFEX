@@ -92,7 +92,7 @@ Strategic multi-year capacity expansion planning. See [Master Problem](../user-g
 | Enable Stochastic | Off | Two-stage stochastic master over the scenarios defined under **Scenarios** in the tree (see [Scenarios](#scenarios)). |
 | Representative Days | 5 | Days per year used to estimate operating cost in the master (1 to 365): the peak-demand day plus days whose mean demand and renewable availability match the year's. Ignored when TSAM is on. |
 | Min Day Separation | 5 | Minimum distance, in **days**, between selected representative days, and between critical days (0 to 365 in the form; the schema requires at least 1). Stays on with TSAM for the critical days. |
-| Critical Days | 3 | Days with the lowest renewable supply against demand that the master models besides the representative days or TSAM periods, one day of the year each (0 to 365; 0 = none). See [Critical Days](../user-guide/master-problem.md#critical-days). |
+| Critical Days | 3 | Days with the lowest renewable supply against demand that the master models besides the representative days or TSAM periods, each standing for the days of the year most like it (0 to 365; 0 = none). See [Critical Days](../user-guide/master-problem.md#critical-days). |
 | Storage Firm Hours | Auto | Hours a battery must sustain to count as firm power in the capacity adequacy: it counts min(power, usable energy / hours). Auto (0) = the longest stretch without solar on the critical days. |
 | Solver Method | Monolithic (full model) | `Monolithic (full model)` or `Benders Decomposition` |
 | Max Iterations | 50 | Benders only |
@@ -147,7 +147,7 @@ The depth, redistribution and threshold values preset the SLD Analysis panel eac
 
 ### Risk & Resilience
 
-Settings stored in the `risk:` block of the YAML. The fields are greyed out until **Enable Risk & Resilience Analysis** is checked. The **Risk and Resilience** workbench (toolbar) fills the measure, CVaR and combination fields when you click **Apply** there, and stores its climate and hazard scenarios, which are saved as `risk.climate_scenarios` and `risk.hazard_scenarios` (climate probabilities are rescaled to sum to 1 on save, as the schema requires; a scenario the schema rejects is not saved and a warning is logged). When the workbench opens, it starts from these saved values (measure, CVaR, combination method and scenarios), so a second **Apply** keeps what was not changed. The same **Apply** writes the `risk_coefficient` of the existing generators and batteries and, one value per node, of every technology and battery technology of each system (not shown in this group; saved with the project). The optimization run itself does not read the `risk:` block. See [Risk and Resilience](../formulation/risk-resilience.md).
+Settings stored in the `risk:` block of the YAML. The fields are greyed out until **Enable Risk & Resilience Analysis** is checked. The **Risk and Resilience** workbench (toolbar) fills the measure, CVaR and combination fields when you click **Apply** there, and stores its climate and hazard scenarios, which are saved as `risk.climate_scenarios` and `risk.hazard_scenarios` (climate probabilities are rescaled to sum to 1 on save, as the schema requires; a scenario the schema rejects is not saved and a warning is logged). When the workbench opens, it starts from these saved values (measure, CVaR, combination method and scenarios), so a second **Apply** keeps what was not changed. The same **Apply** writes the `risk_coefficient` of the existing generators and batteries and, one value per node, of every technology and battery technology of each system (not shown in this group; saved with the project). The optimization run itself does not read the `risk:` block; it reads those coefficients, as a factor on the units' availability in the plan and in the dispatch. See [Risk and Resilience](../formulation/risk-resilience.md).
 
 | Field | Default | Description |
 |-------|---------|-------------|
@@ -200,11 +200,14 @@ Click a **system name** in the Element Tree. Each system has independent paramet
 | NPV-based Retirement | Off | After the master solve, retire for the whole horizon the existing generators and batteries whose NPV in the plan is below the threshold, and solve the master again (`npv_retirement`; development runs, every master mode). See [Capacity Expansion §9](../formulation/capacity-expansion.md#9-npv-based-iterative-retirement) |
 | NPV Retirement Max Iterations | 5 | Most rounds of retirements, each followed by a master re-solve (`npv_retirement_max_iterations`) |
 | NPV Retirement Threshold ($) | 0 | A unit whose NPV is below this is retired (`npv_retirement_threshold`) |
-| Target RE Penetration (frac) | 1.0 | Final-year renewable energy share target. Shortfalls are penalized with the FRE Penetration Loss penalty. |
+| Last Year's RE Target (frac) | 1.0 | Renewable energy share asked for in the last planned year. Shortfalls are penalized with the FRE Penetration Loss penalty. Not used, and greyed out, when the table below it has any year (`target_re_penetration`) |
+| Targets by Year | empty | Table of calendar years with the share asked for in each (`target_re_penetration_by_year`). **Add** makes a row five years after the last one, with its share; **×** takes a row away. A year is in the table once and a share is from 0 to 1 |
 | Min Annual Increment (frac) | 0.01 | Minimum yearly increase in RE share |
 | Max Annual Increment (frac) | 0.10 | Maximum yearly increase in RE share |
 | Loss Demand Threshold (frac) | 0.05 | Acceptable unserved energy ratio |
 | Min. System Inertia (MW·s) | 0.1 | Minimum system inertia per hour, the sum of output × H over online units (an absolute value; 0.1 is effectively no requirement) |
+| Operating Reserve | On | Hold the static and dynamic reserve the nodes require, in the dispatch and in the master's days (`operating_reserve`). Off: the system requires no operating reserve |
+| Planning Reserve | Off | On: the master requires firm capacity for each node's peak demand × the reserve margin (`planning_reserve`, [Capacity Adequacy](../user-guide/master-problem.md#capacity-adequacy)), for a plan that must meet an imposed margin. Off: the representative and critical days decide the capacity |
 | Simulate Rooftop | Off | Include distributed rooftop PV |
 | Enable CO2 Budget | On | Enforce an annual CO2 budget for this system; emissions above it pay the CO2 Budget Violation penalty |
 | CO2 Annual Budget (tonnes/year) | 1,000,000 | Annual CO2 budget |

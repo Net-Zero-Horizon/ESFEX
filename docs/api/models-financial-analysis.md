@@ -163,7 +163,7 @@ assumptions = FinancialAssumptions(
     carbon_price=25.0,
 )
 
-sf = compute_system_financials("results/results_isla.h5", assumptions)
+sf = compute_system_financials("results/results_island.h5", assumptions)
 
 print(f"NPV:         ${sf.npv_total:,.0f}")
 print(f"Project IRR: {sf.project_irr:.1%}")
@@ -288,7 +288,7 @@ where \(A_{g,y}\) is the sum of the annuities of what the master built of the te
 **Example:**
 
 ```python
-techs = compute_technology_financials("results/results_isla.h5")
+techs = compute_technology_financials("results/results_island.h5")
 
 for name, tf in techs.items():
     print(f"{name}:")
@@ -556,7 +556,7 @@ assumptions = FinancialAssumptions(
     itc_rate=0.30,
 )
 
-h5 = "results/results_isla_juventud.h5"
+h5 = "results/results_island.h5"
 
 # 2. System-level analysis
 sf = compute_system_financials(h5, assumptions)

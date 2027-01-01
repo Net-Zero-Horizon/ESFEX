@@ -150,6 +150,11 @@ class TechnologyForm(QWidget):
         self._eff_at_min.editingFinished.connect(self._on_changed)
         ops_layout.addRow(tr("technology_form.eff_at_min"), self._eff_at_min)
 
+        self._reservable = QCheckBox()
+        self._reservable.setToolTip(tr("technology_form.reservable_tooltip"))
+        self._reservable.stateChanged.connect(self._on_changed)
+        ops_layout.addRow(tr("technology_form.reservable"), self._reservable)
+
         # Only for an entry of the system's battery_technologies
         self._inter_period_linking = QCheckBox()
         self._inter_period_linking.setToolTip(tr("technology_form.inter_period_linking_tooltip"))
@@ -186,8 +191,10 @@ class TechnologyForm(QWidget):
 
     def _load_candidate_fields(self, techs: list):
         """What only an entry the master can build has."""
-        self._ops_layout.setRowVisible(
-            self._lead_time, all(t.tech_key or t.battery_tech_key for t in techs))
+        candidates = all(t.tech_key or t.battery_tech_key for t in techs)
+        self._ops_layout.setRowVisible(self._lead_time, candidates)
+        self._ops_layout.setRowVisible(self._reservable, candidates)
+        load_flag(self._reservable, techs, "reservable")
         self._ops_layout.setRowVisible(
             self._inter_period_linking, all(t.battery_tech_key for t in techs))
         load_flag(self._inter_period_linking, techs, "inter_period_linking")
@@ -296,8 +303,9 @@ class TechnologyForm(QWidget):
                 kwargs[attr] = w.value()
 
         techs = self._model.state.technologies
-        store_flag(self._inter_period_linking,
-                   [techs[eid] for eid in ids if eid in techs], "inter_period_linking")
+        edited = [techs[eid] for eid in ids if eid in techs]
+        store_flag(self._inter_period_linking, edited, "inter_period_linking")
+        store_flag(self._reservable, edited, "reservable")
         for eid in ids:
             self._model.update_technology(eid, **kwargs)
             # Update style.color separately (nested field)

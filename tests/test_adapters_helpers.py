@@ -212,7 +212,7 @@ class TestMethodGatedDrops:
 
 
 class TestMethodGatedDropsCommercialSolvers:
-    """Gurobi accepts every parameter whatever the algorithm. A saved Cuba
+    """Gurobi accepts every parameter whatever the algorithm. A saved
     config (``Method: -1, Crossover: -1, BarConvTol: 1e-8``) had Crossover and
     BarConvTol dropped ("not currently selected"), and so had a config with
     barrier selected (``Method: 2``): the Studio saves combos as their integer

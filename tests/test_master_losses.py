@@ -1,6 +1,6 @@
 """The master plans with the transmission losses of ``dc_power_flow.loss_model``.
 
-Its node links carried no resistance and its network ignored ``loss_model``, so
+Its network carried no resistance and ignored ``loss_model``, so
 the plan was always lossless; and the linear model scaled the flow at the
 lower-index end by (1 - λ), which created energy on flows leaving that end.
 """
@@ -21,28 +21,6 @@ from esfex.config.schema import (  # noqa: E402
     TemporalConfig,
     TransmissionLineGeo,
 )
-from esfex.runner import _node_link_impedances  # noqa: E402
-
-
-def _line(a, b, r, x, circuits=1):
-    return TransmissionLineGeo(from_node=a, to_node=b, from_bus=a, to_bus=b,
-                               capacity_mw=100.0, resistance_pu=r, reactance_pu=x,
-                               num_circuits=circuits)
-
-
-def test_node_link_impedance_is_the_parallel_equivalent():
-    dc = DCPowerFlowConfig()
-    # Flow splits 3:1 (X 0.1 vs 0.3): R = 0.02·0.75² + 0.06·0.25² = 0.015,
-    # X = 1 / (1/0.1 + 1/0.3) = 0.075
-    assert _node_link_impedances([_line(0, 1, 0.02, 0.1), _line(1, 0, 0.06, 0.3)], [], dc, 100.0) == {
-        (0, 1): pytest.approx((0.015, 0.075))}
-    # A line's R and X are those of all its circuits: a 2-circuit line of
-    # (0.02, 0.1) is not halved again
-    assert _node_link_impedances(
-        [_line(0, 1, 0.02, 0.1, circuits=2), _line(0, 1, 0.06, 0.3)], [], dc, 100.0) == {
-        (0, 1): pytest.approx((0.015, 0.075))}
-    # Lines inside a node do not join nodes
-    assert _node_link_impedances([_line(1, 1, 0.02, 0.1)], [], dc, 100.0) == {}
 
 
 def _local_gas_built(tmp_path, loss_model):

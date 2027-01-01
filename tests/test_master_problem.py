@@ -230,7 +230,7 @@ class TestMasterProblemTargets:
     """Tests for RE target calculations."""
 
     def test_calculate_target_ratios(self, julia_setup, simple_network, simple_generators, simple_batteries, simple_demand):
-        """Test progressive RE target calculation."""
+        """The target is asked for in the last year only."""
         jl, ESFEX = julia_setup
 
         from esfex.bridge.converters import py_to_julia_matrix, py_to_julia_vector
@@ -260,12 +260,10 @@ class TestMasterProblemTargets:
 
         # targets is keyed by (system_idx, year_idx); single-system → s=1.
         assert len(targets) == 5
-        # The initial share is year 0: year 1 is one step of five along the path
-        assert abs(targets[(1, 1)] - (0.2 + 0.6 / 5)) < 0.01
         # Last year should be target
-        assert abs(targets[(1, 5)] - 0.8) < 0.01
-        # Middle years should be interpolated
-        assert 0.2 < targets[(1, 3)] < 0.8
+        assert abs(targets[(1, 5)] - 0.8) < 1e-9
+        # Nothing is asked of the other years (no minimum increment here)
+        assert [targets[(1, y)] for y in range(1, 5)] == [0.0] * 4
 
         logger.info(f"RE targets by (sys, year): {dict(targets)}")
 
@@ -624,7 +622,12 @@ class TestMasterProblemSolve:
         jl.seval("using JuMP")
         jl.seval("global _bz_model")
         jl._bz_model = model
-        jl.seval("optimize!(_bz_model)")
+        # Solved as a run solves it (optimize_master!): with the master's
+        # method and the line limits a flow passes, which the model leaves
+        # out until then. A plain optimize! solves another problem, by
+        # HiGHS's dual simplex, which gives up on this case's costs (up to
+        # 2e9) once the batteries' reserve rows are in the model.
+        jl.seval("ESFEX.optimize_master!(_bz_model)")
         mono_status = str(jl.seval("termination_status(_bz_model)"))
         assert "OPTIMAL" in mono_status or "LOCALLY_SOLVED" in mono_status
         mono_obj = float(ESFEX.extract_master_solution(model, mvars, mono_in).objective)

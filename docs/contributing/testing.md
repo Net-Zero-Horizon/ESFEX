@@ -137,6 +137,9 @@ Defined in `tests/conftest.py`:
 | `qapp` | session | The process's `QApplication`, created on first use (QtWebEngine loaded first). |
 | `_studio_language_back_to_english` | every test (autouse) | Puts the Studio's language back to English after a test that switched it. |
 | `_delete_widgets_left_open` | every test (autouse) | Closes and deletes the parentless widgets the test opened; widgets open before the test (module or session fixtures) are kept. |
+| `_dispatch_models_leave_their_input_as_it_was` | every test (autouse) | Copies each dispatch input the test builds (`PowerSystemAdapter._create_input`, the first 20) and, when the test ends, fails it if an input no longer equals its copy. The windows of a run share the Julia structs that no window changes, so a model that wrote to its input would change the windows after it. A test that is the first of its process to load `esfex.bridge.adapters` is not checked. |
+
+`tests/julia_deep_equal.py` holds the comparison that fixture uses, `deep_equal()`: a Julia function that compares two values field by field (a profile by its data, numbers with `isequal`), for tests that compare Julia structs.
 
 A widget a test leaves open would otherwise live until Python shuts down, and PySide's own clean-up at exit (`destroyQCoreApplication`) deletes it there; with PySide6 6.12 that crashed the test process after the summary (exit code 139), on every CI runner. A fixture that keeps a widget for several tests gives it module or session scope; `pytest_sessionfinish` deletes those widgets at the end of the session, so none is left for the shutdown.
 

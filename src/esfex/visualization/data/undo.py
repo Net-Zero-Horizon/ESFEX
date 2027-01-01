@@ -53,7 +53,7 @@ class UndoStack:
     ``_SHARED_MIN_LEN`` floats) are not in the blobs: the snapshots share
     them through a table that keeps each one while a snapshot refers to it.
     Copied into every snapshot, the 88 demand series of 219,000 values of a
-    Caribbean system took a scripted rebuild to 9.5 GB.
+    system took a scripted rebuild to 9.5 GB.
     """
 
     def __init__(self, max_depth: int = 50):

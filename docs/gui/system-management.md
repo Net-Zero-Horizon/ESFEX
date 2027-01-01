@@ -52,7 +52,7 @@ Each system contains these categories (element count shown in parentheses):
 ### From the Toolbar
 
 1. Click **Add System** in the toolbar.
-2. Enter a system name (e.g., "Cuba_Western_Grid", "Jamaica").
+2. Enter a system name (e.g., "Western_Grid", "Island").
 3. Click **OK**. The new system appears in the tree with one node, "Node 0", becomes the active system, and is added to Global Settings > Systems to Simulate.
 4. Drawing mode buttons are enabled once a system exists.
 

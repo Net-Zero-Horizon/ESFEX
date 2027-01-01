@@ -230,13 +230,11 @@ pip install -e ".[dev]"          # pytest, pytest-cov, pytest-xdist, ruff, black
 
 ### Julia backend
 
-The Julia optimization models live in [`src/esfex/julia/`](src/esfex/julia/) with their own `Project.toml`. The first time Julia is needed (`esfex run`, or `esfex info` to do it up front), the Julia packages are installed and compiled automatically. To build a sysimage for faster startup:
+The Julia optimization models live in [`src/esfex/julia/`](src/esfex/julia/) with their own `Project.toml`. The first time Julia is needed (`esfex run`, or `esfex info` to do it up front), the Julia packages are installed and compiled automatically. ESFEX's own Julia package is compiled the first time a run loads it and again after an update; to do it ahead of a run:
 
 ```bash
 esfex precompile
 ```
-
-`precompile` runs `julia` as a separate process, so it needs a `julia` executable on `PATH`.
 
 ### Solvers
 

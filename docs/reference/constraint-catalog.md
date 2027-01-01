@@ -4,6 +4,8 @@ Constraint names as they appear in the JuMP model (and in an LP file written by 
 
 Generator and battery variables exist only for (unit, bus) pairs with capacity or investment potential, so there are no zero-capacity constraints. `bat_spillage_{bi}_{b}_{t}` is a variable name, not a constraint.
 
+**In the dispatch a limit on one variable is its bound.** Where a row would read `variable <= limit` or `variable >= limit` and the limit holds no variable (a rating, a demand, a level), a dispatch model has no row: the limit is the upper or lower bound of the variable, and an LP file shows it in its bounds section. This holds for `gen_max_*`, `gseg_cap_*`, `max_load_shed_*`, `rooftop_curt_limit_*`, `bat_charge_max_*`, `bat_discharge_max_*`, `bat_soc_min_*`, `bat_soc_max_*`, `bat_spill_max_*`, `bseg_cap_*`, `res_min_level_*`, `res_max_level_*`, `res_pump_limit_*`, `electrolyzer_max_*`, `ev_loss_max_*`, `ev_max_charge_*`, `ev_max_v2g_*`, `ev_soc_min_*`, `ev_soc_max_*`, `line_cap_pos_*`, `line_cap_neg_*`, `pp_ne_max_*`, `pp_transport_cap_*`, `hr_arrival_overflow_max_*` and `hr_storage_max_*`. The name is a row where the variable is fixed and where the limit contradicts the variable's other bound (the model is infeasible, and its conflict names the row). Several limits on one variable leave the tightest as its bound. The master's models (monolithic and Benders) keep all these limits as rows: they are built once, the solver's presolve turns the rows into bounds, and the binding report reads their duals.
+
 ## power_system.jl --- Operational Dispatch
 
 ### Generator Constraints
@@ -16,6 +18,7 @@ Generator and battery variables exist only for (unit, bus) pairs with capacity o
 | `ramp_up_g{g}_b{b}_t{t}` | GEN-3a | `gen_output[t] - gen_output[t-1] <= cap * min(1, ramp_up * Δt)`: ramp-up limit (omitted when `ramp_up <= 0`). With commitment it covers the units that stay on; a unit starts at up to `max(min_power, ramp_up * Δt)` (GEN-3c) |
 | `ramp_down_g{g}_b{b}_t{t}` | GEN-3b | `gen_output[t-1] - gen_output[t] <= cap * min(1, ramp_down * Δt)` + the capacity lost with the availability: ramp-down limit. With commitment, a unit stops from up to `max(min_power, ramp_down * Δt)` (GEN-3d) |
 | `ramp_up_seam_g{g}_b{b}`, `ramp_down_seam_g{g}_b{b}` | GEN-3s | Ramp limits between the previous window's last kept output and step 1 |
+| (no row) | GEN-3 | In the dispatch, a ramp that covers the whole rating in one step (`ramp * Δt >= 1`) limits nothing, the output being between 0 and the capacity: no ramp row is written. `ramp_down_seam_*` stays where the previous window's output is above the capacity |
 | `startup_detect_g{g}_b{b}_t{t}` | GEN-4 | Startup detection: `startup >= status[t] - status[t-1]` |
 | `min_up_g{g}_b{b}_t{t}_tau{τ}` | GEN-5a | Minimum up time (in steps: `ceil(hours / Δt)`) |
 | `min_down_g{g}_b{b}_t{t}_tau{τ}` | GEN-5b | Minimum down time |
@@ -95,7 +98,9 @@ The objective applies per-segment marginal costs: `cost += marginal_cost_k * bse
 | `reserve_dynamic_avail_s{k}_t{t}` | RES-2a | Dynamic reserve of system `k` at most `dynamic_reserve_contribution` × rated power of its reservable units (committed units in UC) and batteries; in the master also of the reservable capacity built |
 | `reserve_dynamic_req_{ni}_{t}` | RES-2b | Dynamic reserve requirement (per node with a requirement) |
 | `reserve_dynamic_held_{ni}_{t}` | RES-2b | Dynamic reserve held at node `ni` = the system's held share (`reserve_dynamic_share_s{k}_t{t}`) × its requirement |
-| `reserve_headroom_s{k}_t{t}` | RES-3 | Static + dynamic reserve of system `k` fit in the free capacity of its reservable generators and batteries (committed units in UC); in the master also of the reservable technologies and battery technologies built (RES-M1). Only for the systems and steps that require a reserve |
+| `reserve_headroom_s{k}_t{t}` | RES-3 | Static + dynamic reserve of system `k` fit in the free capacity of its reservable generators and batteries (committed units in UC); in the master also of the reservable technologies and battery technologies built (RES-M1). Only for the systems and steps that require a reserve. In an economic dispatch a battery enters by its free power until a solution lacks the energy, and then by `bat_reserve` + `bat_reserve_cut` ([on demand](../formulation/operational-dispatch.md#stored-energy-behind-the-reserve-on-demand)) |
+| `bat_reserve_power_bi{bi}_b{b}_t{t}`, `bat_reserve_cut_bi{bi}_b{b}_t{t}` | RES-0a | Discharge a battery can add as reserve + its discharge <= its discharge power; charge it can cut <= its charge. In the master also per battery technology and site built (`bt_reserve_power_*`, `bt_reserve_cut_*`) |
+| `bat_reserve_energy_bi{bi}_b{b}_t{t}` | RES-0b | The energy the reserve takes for the node's `reserve_duration` <= the energy stored above the floor (`bt_reserve_energy_*` in the master) |
 
 A node without a dynamic requirement has no dynamic reserve variable and no row of it.
 
@@ -133,7 +138,7 @@ The `max_curtailment_ratio` cap is not in the dispatch; see `max_curtailment_s*_
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `re_penetration_target` | RE-1 | `Δt·sum(renewable_gen) + re_target_shortfall >= target * Δt·sum(gen)` over the window, every generator; battery discharge not counted. `re_target_shortfall` is one variable (MWh over the window), priced at `penalties.fre_penetration_loss`. Built only with a positive target (in a `development` run, the year's value on the master's RE path). The year's mid-term run has one row over the steps of each rolling window: `re_penetration_target_p{p}` with `re_target_shortfall_p{p}` from the second window on |
+| `re_penetration_target` | RE-1 | `Δt·sum(renewable_gen) + re_target_shortfall >= target * Δt·sum(gen)` over the window, every generator; battery discharge not counted. With several systems, one row each (`re_penetration_target[{system}]`), whose right side adds to `sum(gen)` the system's net imports from the others. `re_target_shortfall` is one variable (MWh over the window), priced at `penalties.fre_penetration_loss`. Built only with a positive target (in a `development` run, the year's value on the master's RE path). The year's mid-term run has one row over the steps of each rolling window: `re_penetration_target_p{p}` with `re_target_shortfall_p{p}` from the second window on |
 | `re_penetration_target[{system}]` | RE-1 | Multi-system run: the same, one per system over the generators at that system's nodes, with its own target and its own shortfall `re_target_shortfall[{system}]` |
 | `re_growth_cap_s{k}` | RE-2 | Only in a `development` run and with `max_annual_increment` below 1: `Δt·sum(renewable_gen of the committed steps, system k) - re_growth_cap_over_s{k}_t1 <= allowance`. The year's renewable energy is (the renewable share of demand the dispatch of the year before reached + `max_annual_increment`) × the year's demand; the allowance is what is left of it less the renewable energy the year's mid-term schedule uses after the committed steps. The slack (renewable output that cannot be curtailed) is priced at the higher of `penalties.loss_of_load` and the RE shortfall price |
 | `re_growth_cap_ahead_s{k}` | RE-2 | Window with look-ahead: `Δt·sum(renewable_gen of all the window's steps, system k) - re_growth_cap_over_s{k}_t1 - re_growth_cap_over_s{k}_t{K+1} <= what is left of the year's energy less what the mid-term schedule uses after the window's last step` |
@@ -230,6 +235,7 @@ There is no DC angle-difference limit; `max_angle_diff_deg` applies to AC-OPF on
 |---------------|--------|-------------|
 | `line_cap_pos_l{ℓ}_t{t}` | DC-5a | `flow <= (capacity + investment) * outage_factor`: line/transformer capacity (positive direction) |
 | `line_cap_neg_l{ℓ}_t{t}` | DC-5b | `flow >= -(capacity + investment) * outage_factor`: line/transformer capacity (negative direction) |
+| (no row) | DC-5 | In the monolithic master, an existing AC branch in service has these two rows for all its steps when a plan of two days loads it most, or once a solve finds its flow over the limit at some step ([Line limits of the master, on demand](../formulation/dc-power-flow.md#line-limits-of-the-master-on-demand)); candidate corridors, DC lines and branches out of service have them from the start |
 | `interface_max_i{k}_t{t}` | DC-3b | `sum(direction * flow) <= limit_mw + investment on its lines`: the k-th entry of `transmission_interfaces`, a limit on a group of lines and transformers; on a master day `…_y{y}_d{d}` |
 | `interface_min_i{k}_t{t}` | DC-3b | `sum(direction * flow) >= -(reverse_limit_mw + investment on its lines)` |
 | `line_flow_abs_l{l}_t{t}_pos`, `_neg` | OBJ-17 | Lines with a `cost_per_mw_km` (inter-system links): `line_flow_abs_l{l}_t{t} >= ±flow`, charged length × `cost_per_mw_km` per MWh; on a master day `line_flow_abs_l{l}_t{t}_y{y}_d{d}` and its rows `…_pos`, `…_neg` |
@@ -268,9 +274,11 @@ Investment variables are per technology and battery technology and per site, the
 
 ### Capacity Adequacy
 
+Only with the system's `planning_reserve: true` (off by default).
+
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `cap_adequacy_y{y}_node{ni}` | CAP-1 | Firm capacity (firm share × risk coefficient: capacity credit for variable renewables, peak-period mean availability for other units; batteries at most min(power, usable energy / storage firm hours), CAP-5) + net peak imports + slack >= peak demand × reserve margin |
+| `cap_adequacy_y{y}_node{ni}` | CAP-1 | Firm capacity (firm share: capacity credit for variable renewables, peak-period mean availability for other units; batteries at most min(power, usable energy / storage firm hours), CAP-5) + net peak imports + slack >= peak demand × reserve margin |
 | `bat_tech_firm_power_y{y}_bt{k}_n{n}` | CAP-5b | Firm power `bat_tech_firm_y{y}_bt{k}_n{n}` of battery technology `k` <= its power built and in service |
 | `bat_tech_firm_energy_y{y}_bt{k}_n{n}` | CAP-5b | Storage firm hours × firm power <= its usable energy built and in service |
 | `cap_import_max_y{y}_{m}_{n}` | CAP-3 | Peak import `cap_import_y{y}_{m}_{n}` <= transfer capacity between the nodes: lines and transformers between their buses plus what is built |
@@ -279,7 +287,7 @@ Investment variables are per technology and battery technology and per site, the
 
 | Label Pattern | Family | Description |
 |---------------|--------|-------------|
-| `re_target_s{s}_y{y}` | RE-2, RE-3a | Annual renewable generation of system `s` (representative days scaled to the year) + `slack_re_s{s}_y{y}` (MWh, at `fre_penetration_loss` per MWh) >= max(target, initial + y × `min_re_increment`) × its total generation; one per scenario (`_sc{k}`) in a stochastic master. Not built where that share is 0 (`target_re_penetration: 0` and `min_annual_increment: 0`) |
+| `re_target_s{s}_y{y}` | RE-1, RE-2, RE-3a | Annual renewable generation of system `s` (representative days scaled to the year) + `slack_re_s{s}_y{y}` (MWh, at `fre_penetration_loss` per MWh) >= max(the year's target, initial + y × `min_re_increment` up to the system's highest target) × its total generation and net imports from other systems; one per scenario (`_sc{k}`) in a stochastic master. Not built in a year where that share is 0 (a year without a target and `min_annual_increment: 0`) |
 | `re_max_increment_s{s}_y{y}` | RE-3b | Renewable generation <= what the previous year's renewable share of demand allows + `max_re_increment` × demand + `slack_re_cap_s{s}_y{y}` (at VOLL), in GWh; year 1 from the initial share × demand (myopic: the share of demand last year achieved), later years last year's `re_cap_energy` × the demand growth; one per scenario (`_sc{k}`) in a stochastic master |
 | `re_cap_energy_s{s}_y{y}` | RE-3d | Only with `max_re_increment` < 1: the variable `re_cap_energy_s{s}_y{y}` (GWh) = the year's renewable generation (representative days scaled to the year) / 10³; one per scenario (`_sc{k}`) in a stochastic master |
 
@@ -298,7 +306,7 @@ The days reuse the dispatch constraints above (generators and batteries with cap
 |---------------|--------|-------------|
 | `tech_cap_t{t}_n{n}_ts{ts}_y{y}_d{d}` | OP-1 | Technology output <= cumulative capacity `cap_tech_y{y}_t{t}_n{n}` (× availability for renewables) |
 | `tech_seg_cap_t{t}_n{n}_k{k}_ts{ts}_y{y}_d{d}` | OP-1b | Technology with a `fuel_cost_curve`: segment `k` <= `fraction_k` × cumulative capacity (× availability); the segments sum to the output (`tech_seg_sum_t{t}_n{n}_ts{ts}_y{y}_d{d}`) and are charged their marginal costs instead of `fuel_cost` |
-| `bt_pow_cap_*`, `bt_soc_cap_*` | OP-2a | Battery-technology power (charge + discharge <= power built × availability, one converter) and energy limits; BAT-9 ramp limits on the power built (`bt_charge_bt{bt}_n{n}_ramp_{up,down}_t{t}_y{y}_d{d}`, likewise `bt_discharge_*`) |
+| `bt_pow_cap_*`, `bt_soc_cap_*`, `bt_soc_min_*` | OP-2a | Battery-technology power (charge + discharge <= power built × availability, one converter) and energy limits, the minimum state of charge included; BAT-9 ramp limits on the power built (`bt_charge_bt{bt}_n{n}_ramp_{up,down}_t{t}_y{y}_d{d}`, likewise `bt_discharge_*`) |
 | `bt_soc_dyn_*`, `bt_soc_cyc_*`, `bt_soc_link_*` | OP-2b | Battery-technology SOC: dynamics (`× Δt`), cyclic; in a linked TSAM period the end is the start plus the period's change (`bt_soc_delta_*`) |
 | `bt_soc_zero_*`, `bt_dis_zero_*`, `bt_ch_zero_*` | OP-2c | Battery technology fixed to 0 where its efficiency is 0 |
 | `lol_sec_ub_{sector}_y{y}_d{d}_n{n}_t{t}` | OP-5 | Sectoral LOL <= sector demand at the bus |
@@ -349,7 +357,9 @@ After each master solve the rows are grouped into these families for the binding
 | `retirement_cascade` | Retirement cascade | `cascade_gen*`, `cascade_bat*` | RET-2 | build_limit | $/MW |
 | `tech_capacity` | Technology capacity (hourly) | `tech_cap*`, `tech_seg_cap*` | OP-1, OP-1b | operation | $/MW |
 | `storage_power` | Storage power (hourly) | `bt_pow_cap*` | OP-2a | operation | $/MW |
-| `storage_energy` | Storage energy (hourly) | `bt_soc_cap*` | OP-2a | operation | $/MWh |
+| `storage_energy` | Storage energy (hourly) | `bt_soc_cap*`, `bt_soc_min*` | OP-2a | operation | $/MWh |
+| `storage_reserve_power` | Storage power behind the reserve | `bat_reserve_power*`, `bat_reserve_cut*`, `bt_reserve_power*`, `bt_reserve_cut*` | RES-0a | operation | $/MW |
+| `storage_reserve_energy` | Stored energy behind the reserve | `bat_reserve_energy*`, `bt_reserve_energy*` | RES-0b | operation | $/MWh |
 | `load_shed_limit` | Load shed at most the demand | `max_load_shed*` | PB-1b | operation | $/MW |
 | `reserve_headroom` | Reserve headroom | `reserve_headroom*` | RES-3 | operation | $/MW |
 | `reserve_static` | Static reserve requirement | `reserve_static*` | RES-1 | operation | $/MW |
@@ -384,7 +394,7 @@ After each master solve the rows are grouped into these families for the binding
 | `reserve_share` | Reserve held per node | `reserve_static_held*`, `reserve_dynamic_held*` | RES-1, RES-2b | structural | $/MW |
 | `kvl` | Kirchhoff's voltage law | `kvl*` | DC-2 | structural | $/unit |
 | `flow_zero` | Branch flow fixed to 0 | `flow_zero*` | DC-2z | structural | $/MW |
-| `reservoir_dynamics` | Reservoir water balance | `res_dynamics*` | HYD-1 | structural | $/MWh |
+| `reservoir_dynamics` | Reservoir water balance | `res_dynamics*`, `res_cyclic*` | HYD-1, HYD-3 | structural | $/MWh |
 | `fuel_tank_balance` | Fuel tank balance | `hr_storage_balance*` | PE-4 | structural | $/unit |
 | `power_balance` | Power balance | `balance*`, `kcl*` | PB-1, DC-1 | structural | $/MWh |
 | `line_losses` | Line losses | `loss_secant*` | LOSS-1 | structural | $/MW |
@@ -392,7 +402,7 @@ After each master solve the rows are grouped into these families for the binding
 | `curtailment_definition` | Curtailment definition | `curtailment_def*` | CUR-1 | structural | $/MWh |
 | `cost_curve_segments` | Cost-curve segments | `gseg_sum*`, `bseg_sum*`, `tech_seg_sum*` | PWL-G1, PWL-B1, OP-1b | structural | $/MW |
 | `intra_period_range` | Intra-period level range | `soc_intra_hi*`, `soc_intra_lo*`, `bt_soc_intra_hi*`, `bt_soc_intra_lo*`, `reslvl_intra_hi*`, `reslvl_intra_lo*` | TSAM-SOC2 | structural | $/MWh |
-| `transmission_build_limit` | Transmission build limit | `cumul_trans*`; upper bound of `trans_inv*` | TECH-6 | build_limit | $/MW |
+| `transmission_build_limit` | Transmission build limit | `cumul_trans*` (one per pair of nodes); upper bound of `trans_inv*` | TECH-6 | build_limit | $/MW |
 | `life_extension_limit` | Life extension up to the rating | upper bound of `gen_life_ext*`, `bat_life_ext*` | RET-1 | build_limit | $/MW |
 
 The slack families of the same report (`slacks` dataset): `budget` (`slack_budget_y{y}`, $), `adequacy` (`slack_cap_y{y}_node{n}`, MW), `re_target` (`slack_re_s{s}_y{y}`, MWh/yr), `re_growth_cap` (`slack_re_cap_s{s}_y{y}`, MWh/yr), `curtailment_cap` (`curtailment_excess_s{s}_y{y}`, MWh/yr), `co2_budget` (`co2_budget_violation_y{y}_{group}`, t), and on the representative days, scaled to the year: `load_shed` (`op_y{y}_d{d}_ll`), `load_shed_sector_<sector>` (`op_y{y}_d{d}_lol_<sector>`, part of the load shed), `reserve_static_shortfall` (`_rs_loss`), `reserve_dynamic_shortfall` (`_rd_loss`) and `inertia_shortfall` (`_inertia_loss`).

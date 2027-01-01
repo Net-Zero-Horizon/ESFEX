@@ -1204,6 +1204,8 @@ def _system_to_gui_state(sys: SystemConfig,
         npv_retirement_max_iterations=int(getattr(sys, 'npv_retirement_max_iterations', 5)),
         npv_retirement_threshold=getattr(sys, 'npv_retirement_threshold', 0.0),
         target_re_penetration=getattr(sys, 'target_re_penetration', 1.0),
+        target_re_penetration_by_year=dict(
+            getattr(sys, 'target_re_penetration_by_year', None) or {}),
         min_annual_increment=getattr(sys, 'min_annual_increment', 0.01),
         max_annual_increment=getattr(sys, 'max_annual_increment', 0.10),
         max_annual_investment=getattr(sys, 'max_annual_investment', 20e9),
@@ -1212,6 +1214,8 @@ def _system_to_gui_state(sys: SystemConfig,
         life_extension=getattr(sys, 'life_extension', False),
         life_extension_cost_factor=getattr(sys, 'life_extension_cost_factor', 0.20),
         inertia_limit_threshold=getattr(sys, 'inertia_limit_threshold', 0.1),
+        operating_reserve=bool(getattr(sys, 'operating_reserve', True)),
+        planning_reserve=bool(getattr(sys, 'planning_reserve', False)),
         sim_rooftop=getattr(sys, 'sim_rooftop', False),
     )
 
@@ -1770,8 +1774,9 @@ def _system_to_gui_state(sys: SystemConfig,
 
     # The technology or battery technology each catalog entry stands for: the
     # one of its id, else the one of its name
-    for attr, copied in (("technologies", ("lead_time",)),
-                         ("battery_technologies", ("lead_time", "inter_period_linking"))):
+    for attr, copied in (("technologies", ("lead_time", "reservable")),
+                         ("battery_technologies",
+                          ("lead_time", "inter_period_linking", "reservable"))):
         entries = getattr(sys, attr, None) or {}
         key_by_name = {entry.name.strip().lower(): key for key, entry in entries.items()
                        if key not in technologies}
@@ -2654,7 +2659,7 @@ def gui_state_to_yaml(
             # Per-system best-effort: a failure here must not silently
             # corrupt sibling systems (the previous outer-try swallowed
             # everything and skipped repair for every system after the
-            # first failure, which masked the cuba.yaml demand_fraction
+            # first failure, which masked a demand_fraction
             # sum=2 bug).
             _repair_log.warning(
                 "repair_bus_roles_and_demand failed for system %r — "
@@ -3384,7 +3389,7 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                     # ``bus.parent_node``, the authoritative mapping, instead
                     # of trusting the stored ints. Node indices shift whenever
                     # a node is removed, and the stored copies do not follow —
-                    # 614 of 673 Japan lines pointed at the wrong node pair
+                    # 614 of 673 lines of one case pointed at the wrong node pair
                     # after the build pruned 7 bus-less nodes, scrambling the
                     # node adjacency the whole model is built on.
                     "from_node": _line_node(ln, "from"),
@@ -3821,6 +3826,11 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
     sys_dict["npv_retirement_max_iterations"] = s.npv_retirement_max_iterations
     sys_dict["npv_retirement_threshold"] = s.npv_retirement_threshold
     sys_dict["target_re_penetration"] = s.target_re_penetration
+    if s.target_re_penetration_by_year:
+        sys_dict["target_re_penetration_by_year"] = {
+            int(y): float(v) for y, v in sorted(s.target_re_penetration_by_year.items())}
+    else:
+        sys_dict.pop("target_re_penetration_by_year", None)
     sys_dict["min_annual_increment"] = s.min_annual_increment
     sys_dict["max_annual_increment"] = s.max_annual_increment
     sys_dict["max_annual_investment"] = s.max_annual_investment
@@ -3835,6 +3845,8 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
     sys_dict["life_extension"] = s.life_extension
     sys_dict["life_extension_cost_factor"] = s.life_extension_cost_factor
     sys_dict["inertia_limit_threshold"] = s.inertia_limit_threshold
+    sys_dict["operating_reserve"] = s.operating_reserve
+    sys_dict["planning_reserve"] = s.planning_reserve
     sys_dict["sim_rooftop"] = s.sim_rooftop
 
     # Penalties
@@ -4154,6 +4166,9 @@ def _apply_gui_state_to_dict(state: GuiSystemState, sys_dict: dict):
                 if isinstance(entry, dict) and (tech.lead_time or "lead_time" in entry):
                     entry["lead_time"] = tech.lead_time
             bt = opt_bt.get(tech.battery_tech_key)
+            entry = bt if tech.battery_tech_key else opt_techs.get(tech.tech_key)
+            if isinstance(entry, dict):
+                entry["reservable"] = tech.reservable
             if isinstance(bt, dict) and (
                     not tech.inter_period_linking or "inter_period_linking" in bt):
                 bt["inter_period_linking"] = tech.inter_period_linking

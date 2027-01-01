@@ -82,3 +82,29 @@ def test_critical_days_leave_their_cluster():
     assert with_critical_days(six, [40 * 4], 4).day_period[40] == 1
     with pytest.raises(ValueError, match="outside the year"):
         with_critical_days(six, [N_DAYS * 4], 4)
+
+
+def test_days_nearest_to_a_critical_day_join_its_period():
+    demand, avail = _year()
+    base = compute_tsam_periods(demand, num_periods=6, availability=avail)
+    k0 = base.num_periods
+    # Per day of the year, its nearest modelled day among the six periods and
+    # the two critical days: days 150-153 are nearest to the first critical
+    # day, day 10 to a period that is not its own, the others to their own
+    nearest = list(base.day_period)
+    nearest[150:154] = [k0] * 4
+    nearest[300] = k0 + 1
+    nearest[10] = (base.day_period[10] + 1) % k0
+    res = with_critical_days(base, [150 * DAY, 300 * DAY], DAY, nearest=nearest)
+    assert res.day_period[150:154] == [k0] * 4 and res.day_period[300] == k0 + 1
+    assert res.day_period[10] == base.day_period[10]      # stays in its cluster
+    assert res.period_weights[k0:] == [4.0, 1.0]
+    assert sum(res.period_weights) == N_DAYS
+    assert np.bincount(res.day_period, minlength=res.num_periods).tolist() == res.period_weights
+    moved = [d for d in range(N_DAYS) if res.day_period[d] != base.day_period[d]]
+    assert moved == [150, 151, 152, 153, 300]
+    # A critical day keeps its own period even if the map says otherwise
+    nearest[150] = 0
+    assert with_critical_days(base, [150 * DAY], DAY, nearest=nearest).day_period[150] == k0
+    with pytest.raises(ValueError, match="nearest has"):
+        with_critical_days(base, [150 * DAY], DAY, nearest=nearest[:-1])

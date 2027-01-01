@@ -9,6 +9,7 @@ from typing import Any, Optional
 
 from PySide6.QtCore import QObject, Signal
 
+from esfex.config.schema import default_reservable
 from esfex.visualization.data.investment_zone_edit import assign_zone, renumber_zones
 from esfex.visualization.data.undo import UndoStack
 from esfex.utils.temporal import HOURS_STD_YEAR
@@ -179,7 +180,9 @@ class GuiGeneratorInstance:
     fuel: str
     bus: str = "bus_0"     # bus_id this generator is connected to
     node: int = 0          # DEPRECATED: kept for backward compat, derived from bus
-    reservable: bool = True
+    # Holds reserve. Not given = what its class declares (default_reservable):
+    # false for sun, wind and ocean, true for every other unit
+    reservable: Optional[bool] = None
     # Life extension past life_time: None = the system's setting
     life_extension: Optional[bool] = None
     technology_id: Optional[str] = None  # references GuiTechnology.tech_id
@@ -239,6 +242,10 @@ class GuiGeneratorInstance:
     fuel_cost_curve_data: Optional[dict] = None
     # Risk & Resilience — geographic risk derating (0-1)
     risk_coefficient: float = 1.0
+
+    def __post_init__(self):
+        if self.reservable is None:
+            self.reservable = default_reservable(self.gen_type, self.fuel)
 
 
 @dataclass
@@ -589,6 +596,8 @@ class GuiSystemSettings:
     npv_retirement_max_iterations: int = 5
     npv_retirement_threshold: float = 0.0
     target_re_penetration: float = 1.0
+    # {calendar year: share}; with any, in place of the one above
+    target_re_penetration_by_year: dict[int, float] = field(default_factory=dict)
     min_annual_increment: float = 0.01
     max_annual_increment: float = 0.10
     # Annual investment budget ($/yr); "total" scope adds the year's operation
@@ -600,6 +609,11 @@ class GuiSystemSettings:
     life_extension: bool = False
     life_extension_cost_factor: float = 0.20
     inertia_limit_threshold: float = 0.1
+    # Reserve the models consider: the operating reserve (static and dynamic,
+    # in the dispatch and in the master's days) and the master's capacity
+    # reserve (capacity adequacy, reserve_margin)
+    operating_reserve: bool = True
+    planning_reserve: bool = False
     sim_rooftop: bool = False
     # CO2 budget (merged from former GuiCO2Budget)
     co2_budget_enabled: bool = True
@@ -1065,11 +1079,13 @@ class GuiTechnology:
     eff_at_rated: float = 0.35
     eff_at_min: float = 0.25
     # The system's technologies or battery_technologies entry it stands for
-    # ("" = none), and that entry's lead_time and inter_period_linking
+    # ("" = none), and that entry's lead_time, inter_period_linking and
+    # reservable (the battery's when it stands for one of each)
     tech_key: str = ""
     battery_tech_key: str = ""
     lead_time: int = 0
     inter_period_linking: bool = True
+    reservable: bool = True
     # Investment cost/limit fields were removed: per-node × per-technology
     # investment is defined in the Investment Portfolio (the only path that
     # reaches the optimizer), not on the technology catalog entry.

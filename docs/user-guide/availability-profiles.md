@@ -339,7 +339,7 @@ You can also generate profiles externally and save them in the required format:
    import pandas as pd
 
    location = pvlib.location.Location(23.0, -82.5, tz='America/Havana')
-   # On the model clock: Cuban standard time, UTC-5 all year (no DST)
+   # On the model clock: Havana's standard time, UTC-5 all year (no DST)
    times = pd.date_range('2025-01-01', periods=8760, freq='h', tz='Etc/GMT+5')
    clearsky = location.get_clearsky(times)
    system = pvlib.pvsystem.PVSystem(

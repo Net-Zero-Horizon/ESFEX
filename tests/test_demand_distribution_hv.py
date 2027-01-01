@@ -5,7 +5,7 @@ substations, whatever role the last save left on them.
 ``load`` role by a rule of its own (voltage below 100 kV, or a transformer's
 low side) and the demand split took only the ``load``/``mixed`` buses, so a
 network built from 110 kV up and saved offered a few of its substations
-(finding 11 b of the Japan-Korea case: 196 of Korea's 1,280 buses).
+(196 of 1,280 buses in one case).
 """
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ class TestSpatialDistributionSingleBusNodes:
 
 
 class TestDemandAtTheDeliveryLevel:
-    """Finding 23 of the Caribbean case: a 230 kV line that only crosses a
+    """A 230 kV line that only crosses a
     node left a bus there, and the split, weighting buses by voltage, gave it
     up to 62 % of the node's demand."""
 
@@ -161,8 +161,8 @@ class TestDemandAtTheDeliveryLevel:
 
     def test_a_reduced_node_is_one_substation(self):
         # The buses of a reduced node share its position: a level that only
-        # crosses it (finding 23) and the end of a distribution feeder
-        # (Caguas, Puerto Rico) take no demand
+        # crosses it and the end of a distribution feeder
+        # take no demand
         from esfex.visualization.workflows.grid_mapping_quality import delivery_buses
         buses = [self._bus("n230", 230.0, 18.4), self._bus("n115", 115.0, 18.4),
                  self._bus("n38", 38.0, 18.4), self._bus("n13", 13.2, 18.4)]

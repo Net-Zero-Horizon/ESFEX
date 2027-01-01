@@ -116,7 +116,8 @@ day in the decomposition, `create_benders_day_subproblem`): its `model`,
 what the log calls it (`label`), the year's input (its fuel prices,
 `year_master_input`), the master's variables with the year's `copies` in
 their place (`vars`), the optimizer each solve sends the model to, and each
-system's renewable and total generation over its days (MWh/year).
+system's renewable generation and supply (total generation and net imports)
+over its days (MWh/year).
 """
 struct BendersSubproblem
     model::Model
@@ -128,7 +129,7 @@ struct BendersSubproblem
     optimizer::Any
     add_bridges::Bool
     re_energy::Vector{AffExpr}
-    re_generation::Vector{AffExpr}
+    re_supply::Vector{AffExpr}
 end
 
 """A Benders optimality cut: `θ ≥ intercept + Σ gradient × master variable`."""
@@ -146,7 +147,7 @@ that × its minimum duration (at least 1 h) for its energy, none for a day's
 share of an annual row (it takes either sign) and 0 for anything else. With no battery at a site, its charge, discharge and level are all
 fixed at 0 and the price of its stored energy is free: the solver may then
 value a MW of power alone at the value of lost load in every step, a valid
-but useless cut (Cuba: the master moved a battery it had already paid for to
+but useless cut (the master moved a battery it had already paid for to
 such a bus each iteration and the lower bound never moved). With a sliver of
 battery the level is free to move and the duals price power and energy as
 the battery can use them. A battery never raises a day's cost, and this one
@@ -396,8 +397,7 @@ service that year at one of its buses, or a renewable candidate technology.
 """
 function benders_has_renewables(input::MasterProblemInput, s::Int, y_idx::Int)
     any(is_renewable_unit, input.technologies) && return true
-    sr = master_systems(input)[s]
-    buses = sr.first_bus:(sr.first_bus + sr.num_buses - 1)
+    buses = system_buses(master_systems(input)[s])
     return any(is_renewable_unit(gen) && any(b -> generator_in_year(input, g, b, y_idx), buses)
                for (g, gen) in enumerate(input.generators))
 end
@@ -455,7 +455,7 @@ function add_benders_day_shares!(master::Model, input::MasterProblemInput,
         for s in eachindex(systems)
             with_demand = [d for d in eachindex(days) if demand[d][s] > 0]
             capped = benders_re_capped(input, s)
-            re_required_share(input, targets, s, y) > 0 && share!(:re_target, s, with_demand)
+            targets[(s, y)] > 0 && share!(:re_target, s, with_demand)
             capped && share!(:re_cap, s, with_demand)
             capped && (s, y) in share_years && share!(:re_share, s, with_demand)
             curtailment_ratio(input, systems[s]) < 1.0 &&
@@ -651,7 +651,7 @@ function create_benders_subproblem(
     end
     @objective(model, Min, cost)
     return BendersSubproblem(model, label, year_idx, input, vars, copies, optimizer,
-                                 bridges, year.re_energy, year.re_generation)
+                                 bridges, year.re_energy, year.re_supply)
 end
 
 """
@@ -690,7 +690,7 @@ function add_benders_re_rows!(model::Model, vars::MasterProblemVariables,
         demand = year.re_demand[s]
         demand > 0 || continue
         add_to_expression!(cost, add_re_target_row!(model, vars, input, s, y_idx, targets,
-            year.re_energy[s], year.re_generation[s]))
+            year.re_energy[s], year.re_supply[s]))
         benders_re_capped(input, s) || continue
         allowance = (s, y_idx - 1) in share_years ?
             demand * vars.re_energy_ratio[(s, y_idx - 1)] :
@@ -704,7 +704,7 @@ function add_benders_re_rows!(model::Model, vars::MasterProblemVariables,
             re_cap_held_energy(model, 0, s, y_idx) / unit + under >=
                 (demand / unit) * vars.re_energy_ratio[(s, y_idx)],
             base_name = "re_share_s$(s)_y$(y_idx)")
-        add_to_expression!(cost, re_cap_penalty(input, system.first_bus) * unit, under)
+        add_to_expression!(cost, re_cap_penalty(input, system_node(input, s)) * unit, under)
     end
     return cost
 end
@@ -742,7 +742,7 @@ benders_retry_params(model) = get(BENDERS_RETRY_PARAMS, JuMP.solver_name(model),
 Solve subproblem `sp` at the values its copies are fixed to
 (`fix_benders_copies!`), from scratch: the model is sent to a new optimizer
 (`benders_subproblem_optimizer`). A solve started from the solution of the
-plan before is no faster than one with the solver's presolve (Cuba, a year
+plan before is no faster than one with the solver's presolve (a year
 of 259 thousand rows, HiGHS: 8 to 26 s from the earlier basis and one
 failure, 9 to 13 s from scratch). True when it solved and holds duals.
 
@@ -885,7 +885,7 @@ processes):
   (`benders_cost_terms`);
 - the cut `θ ≥ intercept + Σ coefficient × master variable`
   (`benders_subproblem_cut`), its `gradient` by master variable index;
-- `re`, each system's renewable and total generation (MWh/year);
+- `re`, each system's renewable generation and supply (MWh/year);
 - `excess`, what each system curtails above the day's part of its annual
   limit, as `(system, year, ratio, excess MWh/year, renewable MWh/year,
   price)` (`add_curtailment_limit!`);
@@ -932,7 +932,7 @@ function evaluate_benders_day!(sp::BendersSubproblem, values::Vector{Float64};
     out = (; solved = true, status = "", cost = objective_value(model),
            terms = benders_cost_terms(model), intercept = cut.intercept,
            gradient = [(index(v).value, π) for (v, π) in cut.gradient],
-           re = [(value(sp.re_energy[s]), value(sp.re_generation[s]))
+           re = [(value(sp.re_energy[s]), value(sp.re_supply[s]))
                  for s in eachindex(sp.re_energy)],
            excess = [(e.system, e.year, e.ratio, value(e.excess), value(e.re) * e.smax,
                       e.price)
@@ -1167,7 +1167,7 @@ Solve the Benders master `model` with the variables of `values` fixed to
 them, to extract a plan solved earlier: `values` holds what the year
 subproblems read of it (the masters of their copies), and the master gives
 the rest at its least cost. The cuts and the master's constraints hold the
-plan to the solver's tolerances only: Cuba's master, fixed to the plan of
+plan to the solver's tolerances only: one master, fixed to the plan of
 iteration 10 after 35, was infeasible in presolve and the run aborted with
 no plan. If it does not solve, the variables are held within a relative
 1e-6 of `values` instead. True when the master then holds a plan.
@@ -1381,7 +1381,7 @@ function run_benders_decomposition(
     new_op() = record_unit_operation ? UnitOperation(1.0, input.discount_rate) : nothing
     iter_op = new_op()
     best_op = iter_op
-    # Each system's renewable and total generation per year in the subproblems
+    # Each system's renewable generation and supply per year in the subproblems
     new_re() = Dict{Tuple{Int,Int}, Tuple{Float64, Float64}}()
     iter_re = new_re()
     best_re = iter_re
@@ -1733,7 +1733,7 @@ plan's upper bound) instead of the master's objective when given.
 `status` is the status of the Benders run when it is not that of the
 master's last solve (a plan the loop did not prove optimal).
 `unit_operation` is the existing units' operation in the plan's subproblems,
-`re_energy` each system's renewable and total generation per year in them
+`re_energy` each system's renewable generation and supply per year in them
 (the achieved RE share, `master_re_shares`), and `re_demand` each system's
 demand per year (the renewable share of demand, `benders_re_demand_shares`).
 """

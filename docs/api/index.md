@@ -87,10 +87,10 @@ from esfex import load_config
 from esfex.runner import Orchestrator
 
 # Load and validate configuration
-config = load_config("isla_juventud.yaml")
+config = load_config("island.yaml")
 
 # Create orchestrator and run simulation
-orchestrator = Orchestrator(config, output_dir="./results", config_path=Path("isla_juventud.yaml"))
+orchestrator = Orchestrator(config, output_dir="./results", config_path=Path("island.yaml"))
 results = orchestrator.run(years=25, start_year=2025)
 
 # Access per-year results
@@ -108,7 +108,7 @@ for yr in results:
 from esfex.io.exporter import ResultsExporter
 
 # Result files are named <config_stem>_<ddmmyyyy>_<HHMM>.h5
-exporter = ResultsExporter("results/isla_juventud_15012026_1030.h5")
+exporter = ResultsExporter("results/island_15012026_1030.h5")
 exporter.to_csv("results/csv/")
 exporter.to_excel("results/report.xlsx")
 ```
@@ -124,7 +124,7 @@ from esfex.models.financial_analysis import (
 )
 
 assumptions = FinancialAssumptions(discount_rate=0.08, tax_rate=0.25)
-financials = compute_system_financials("results/isla_juventud_15012026_1030.h5", assumptions)
+financials = compute_system_financials("results/island_15012026_1030.h5", assumptions)
 
 print(f"System NPV:  ${financials.npv_total:,.0f}")
 print(f"Project IRR: {financials.project_irr:.1%}")
@@ -132,7 +132,7 @@ print(f"System LCOE: ${financials.lcoe_system:.1f}/MWh")
 print(f"WACC:        {financials.wacc:.1%}")
 
 # Per-technology breakdown
-techs = compute_technology_financials("results/isla_juventud_15012026_1030.h5", assumptions)
+techs = compute_technology_financials("results/island_15012026_1030.h5", assumptions)
 for name, tf in techs.items():
     print(f"  {name}: LCOE=${tf.lcoe:.1f}/MWh, CF={tf.capacity_factor:.1%}")
 ```

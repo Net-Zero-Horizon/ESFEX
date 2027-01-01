@@ -30,7 +30,7 @@ from test_runner import (  # noqa: E402
 )
 
 from esfex import runner  # noqa: E402
-from esfex.runner import SimulationState, schedule_level_at  # noqa: E402
+from esfex.runner import Orchestrator, SimulationState, schedule_level_at  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -413,3 +413,17 @@ def test_the_schedule_is_a_linear_program_in_the_ac_modes(tmp_path, mode, solver
     assert gen[2, :, :48].sum() == pytest.approx(0.0, abs=1.0)
     assert gen[2, :, 48:].sum() == pytest.approx(40.0 * 48, rel=1e-3)
     assert yr.load_shed == pytest.approx(0.0, abs=1e-2)
+
+
+def test_a_cascade_keeps_its_link_when_a_run_renames_its_units():
+    """A run of several nodes names each unit after its system; the name of
+    the reservoir a unit discharges into stayed as written and matched none."""
+    system = _system()
+    upper = system.generators["hydro"].model_copy(
+        update={"name": "Upper", "cascade_downstream": "Hydro"})
+    system = system.model_copy(
+        update={"generators": {**system.generators, "upper": upper}})
+    for merged in Orchestrator._merge_systems(_make_esfex_config(system))[:2]:
+        gens = {k.split("__")[-1]: g for k, g in merged.generators.items()}
+        assert gens["upper"].cascade_downstream == gens["hydro"].name
+        assert gens["hydro"].cascade_downstream == ""
