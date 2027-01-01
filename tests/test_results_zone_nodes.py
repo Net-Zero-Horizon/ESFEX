@@ -130,3 +130,61 @@ def test_a_run_of_one_system_shows_the_whole_file(tmp_path, qapp):
     assert dialog._base_prefix == {"A": "", "Global": ""}
     dialog.close()
     dialog.deleteLater()
+
+
+def test_a_system_does_not_show_figures_of_the_whole_run(tmp_path, qapp):
+    """The metrics chart gave each system of a joint run the renewable share
+    and the income of the whole run, and the whole cost over its own
+    generation; the generation chart, the target of the whole run; and the
+    dashboard's cost line, the whole cost."""
+    from esfex.visualization.panels.dashboard_loader import DashboardLoader
+
+    path = _file(tmp_path / "r.h5")
+    with h5py.File(path, "r+") as f:
+        cfg = f["system_configuration/generators"]
+        cfg.attrs["num_generators"] = 2
+        cfg["generator_0"].attrs["type"] = "Non-renewable"
+        # A name that does not say what it is: its declared type does
+        cfg.create_group("generator_1").attrs.update(
+            name="B/unit", type="Renewable", fuel_cost="[0.0, 0.0, 2.0, 2.0, 0.0]")
+        y = f[f"detailed_results/{YEAR}"]
+        y.create_dataset("generation/B - unit", data=np.repeat(
+            [[0.0], [0.0], [3.0], [4.0], [0.0]], H, axis=1))
+        y.attrs.update(
+            total_cost=1e6, renewable_penetration=0.4, total_generation=1e5,
+            co2_emissions=7.0, master_re_target=0.25,
+            master_re_target_systems=np.array(["A", "B"], dtype="S"),
+            master_re_target_by_system=[0.0, 0.8])
+        for unit, usd in (("A - gas", 500.0), ("B - unit", 30.0)):
+            y.create_group(f"technology_selling_prices/{unit}").attrs["total_revenue"] = usd
+            y.create_dataset(f"technology_selling_prices/{unit}/prices_weights", data=[[1.0, 1.0]])
+        f.create_dataset("summary_results/total_cost", data=[1e6])
+        f.create_dataset("summary_results/renewable_penetration", data=[0.4])
+
+    chart = rc.SystemMetricsEvolutionChart
+    prefixes = {"Global": "", "A": "systems/A", "B": "systems/B"}
+    got, target, income = {}, {}, {}
+    with h5py.File(path) as f:
+        for name, bp in prefixes.items():
+            sc = rc._open_scenario(f, bp, YEAR)
+            m = chart._extract_metrics(chart, sc, YEAR, f, 1, rc._load_gen_configs(f, bp),
+                                       [], [], [], base_prefix=bp)
+            got[name] = (m["re_pen"], m["lcoe_sys"])
+            target[name] = sc.attrs["master_re_target"]
+            income[name] = sum(a["total_revenue"] for _, a in
+                               chart._walk_selling(sc["technology_selling_prices"]))
+            assert ("total_cost" in sc.attrs) == (name == "Global")
+    # A burns at 1, 1 and 10 $/MWh in its nodes 0, 1 and 4; B at 2
+    assert got["A"] == pytest.approx((0.0, (1 + 2 + 5 * 10) / 8))
+    assert got["B"] == pytest.approx((100.0, 2.0))
+    assert got["Global"] == pytest.approx((40.0, 1e6 / (15 * H)))
+    assert target == pytest.approx({"Global": 0.25, "A": 0.0, "B": 0.8})
+    assert income == {"Global": 530.0, "A": 500.0, "B": 30.0}
+
+    loader = DashboardLoader(dict.fromkeys(prefixes, path), prefixes)
+    line = {s: loader.get_overview(s, None)["trajectory"]["cost_musd"] for s in prefixes}
+    with h5py.File(path) as f:
+        own = {s: loader._per_system_cost(f, prefixes[s], 2025)["total"] / 1e6 for s in "AB"}
+    assert line == {"Global": [1.0], "A": [pytest.approx(own["A"])],
+                    "B": [pytest.approx(own["B"])]}
+    assert own["B"] == pytest.approx(7 * 2 * H / 1e6)

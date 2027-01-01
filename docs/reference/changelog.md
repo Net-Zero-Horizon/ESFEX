@@ -467,6 +467,15 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **The Studio shows each system of a joint run with its own figures.** The
+  chart of system metrics gave every system the renewable share and the
+  income of the whole run, and divided the cost of the whole run by the
+  generation of the system. It now takes them from the system's own units;
+  the cost is the operating cost of those units, without the penalties,
+  which the results only have for the whole run. The same held for the
+  charts of income, for the renewable target in the chart of generation and
+  for the cost line of the dashboard, which now agrees with its Total Cost
+  card.
 - **The results window of a run of one system shows its generation.** The
   window opens with the system selected, and its view picked the units by
   the system's prefix, which their names only have in a run of several: the
