@@ -433,7 +433,7 @@ The multi-system simulation takes longer because the merged network has more nod
 
 ## Step 5: Results Analysis
 
-Results are written for the merged network, as for a single system: `results/multi_system_<ddmmyyyy>_<HHMM>.h5`, with node arrays over all 4 nodes. The file attributes `subsystem_names`, `subsystem_offsets` and `subsystem_node_counts` tell which nodes belong to which system.
+Results are written for the merged network, as for a single system: `results/multi_system_<ddmmyyyy>_<HHMM>.h5`, with node arrays over all 4 nodes. The file attributes `subsystem_names`, `subsystem_offsets` and `subsystem_node_counts` tell which nodes belong to which system. The nodes of development zones, which this case does not have, come after them (`zone_node_subsystem`).
 
 ```python
 from pathlib import Path

@@ -497,13 +497,26 @@ def _demand_node_hours(sc):
     return demand_node_hours(sc["demand"], _scenario_hours(sc))
 
 
-def _system_node_range(
-    h5f: h5py.File, base_prefix: str
-) -> Optional[tuple[int, int]]:
-    """Return the ``[lo, hi)`` global-node index range owned by the
-    system behind ``base_prefix`` (e.g. ``"systems/Mainland"``). ``None``
-    means no slicing applies (single-system run, or layout attrs
-    missing)."""
+def _system_prefixes(h5f: h5py.File) -> dict[str, str]:
+    """The systems of a results file with the ``base_prefix`` that selects
+    each one's view. Empty when the file does not name them. A run of one
+    system has no view apart from the whole file (the names of its units
+    carry no system prefix to tell them by): its prefix is ``""``."""
+    names = h5f.attrs.get("subsystem_names")
+    if names is None:
+        names = list(h5f["systems"]) if "systems" in h5f else []
+    names = [n.decode() if isinstance(n, bytes) else str(n) for n in names]
+    return {name: "" if len(names) == 1 and f"systems/{name}" not in h5f
+            else f"systems/{name}" for name in names}
+
+
+def _system_nodes(h5f: h5py.File, base_prefix: str) -> Optional["np.ndarray"]:
+    """Global indices, in increasing order, of the nodes of the system
+    behind ``base_prefix`` (e.g. ``"systems/Mainland"``): its own, which are
+    consecutive, and those of its development zones, which come after the
+    nodes of every system (``zone_node_subsystem``; older files do not say
+    whose they are). ``None`` means no slicing applies (single-system run,
+    or layout attrs missing)."""
     if not base_prefix:
         return None
     name = base_prefix.split("/")[-1]
@@ -518,7 +531,21 @@ def _system_node_range(
         i = names.index(name)
     except ValueError:
         return None
-    return (int(offs[i]), int(offs[i]) + int(counts[i]))
+    own = np.arange(int(offs[i]), int(offs[i]) + int(counts[i]))
+    zones = np.atleast_1d(a.get("zone_node_subsystem", []))
+    return np.concatenate([own, int(np.sum(counts)) + np.flatnonzero(zones == i)])
+
+
+def _read_nodes(ds, nodes: "np.ndarray", axis: int = 0) -> "np.ndarray":
+    """The rows (``axis`` 0) or columns (1) of *ds* at *nodes* (increasing),
+    read as one block and then picked."""
+    nodes = nodes[nodes < ds.shape[axis]]
+    if not nodes.size:
+        block = slice(0, 0)
+    else:
+        block = slice(int(nodes[0]), int(nodes[-1]) + 1)
+    arr = ds[block] if axis == 0 else ds[:, block]
+    return arr if arr.shape[axis] == nodes.size else np.take(arr, nodes - nodes[0], axis=axis)
 
 
 def _tech_belongs_to_system(tech_name: str, system_name: str) -> bool:
@@ -536,24 +563,23 @@ class _SlicedDatasetView:
     """h5py.Dataset proxy that slices node axes on read.
 
     ``mode`` selects the slicing rule:
-    - ``"axis0"``: ``arr[lo:hi, ...]``
-    - ``"both"``:  ``arr[lo:hi, lo:hi, ...]``
-    - ``"rooftop"``: ``arr[:, lo:hi].T`` (root is ``[T, N]``)
+    - ``"axis0"``: ``arr[nodes, ...]``
+    - ``"both"``:  ``arr[nodes, :, ...][:, nodes, ...]``
+    - ``"rooftop"``: ``arr[:, nodes].T`` (root is ``[T, N]``)
     - ``"none"``: no slicing (time-only or scalar datasets).
     """
 
-    __slots__ = ("_ds", "_lo", "_hi", "_mode")
+    __slots__ = ("_ds", "_nodes", "_mode")
 
-    def __init__(self, ds, lo: int, hi: int, mode: str):
+    def __init__(self, ds, nodes: np.ndarray, mode: str):
         self._ds = ds
-        self._lo = lo
-        self._hi = hi
+        self._nodes = nodes
         self._mode = mode
 
     @property
     def shape(self):
         s = self._ds.shape
-        n = self._hi - self._lo
+        n = len(self._nodes)
         if self._mode == "axis0":
             return (n,) + s[1:]
         if self._mode == "both":
@@ -579,11 +605,11 @@ class _SlicedDatasetView:
 
     def _materialise(self):
         if self._mode == "axis0":
-            return self._ds[self._lo:self._hi]
+            return _read_nodes(self._ds, self._nodes)
         if self._mode == "both":
-            return self._ds[self._lo:self._hi, self._lo:self._hi]
+            return _read_nodes(_read_nodes(self._ds, self._nodes), self._nodes, axis=1)
         if self._mode == "rooftop":
-            return self._ds[:, self._lo:self._hi].T
+            return _read_nodes(self._ds, self._nodes, axis=1).T
         return self._ds[...]
 
     def __getitem__(self, key):
@@ -608,12 +634,11 @@ class _SlicedGroupView:
     system-owned techs and dataset children are returned as
     ``axis0``-sliced views."""
 
-    __slots__ = ("_g", "_lo", "_hi", "_sys", "_is_tech_group")
+    __slots__ = ("_g", "_nodes", "_sys", "_is_tech_group")
 
-    def __init__(self, g, lo: int, hi: int, sys_name: str, leaf_name: str):
+    def __init__(self, g, nodes: np.ndarray, sys_name: str, leaf_name: str):
         self._g = g
-        self._lo = lo
-        self._hi = hi
+        self._nodes = nodes
         self._sys = sys_name
         self._is_tech_group = leaf_name in _TECH_GROUPS
 
@@ -652,8 +677,8 @@ class _SlicedGroupView:
             # Per-tech leaves in tech groups are [N, T]; otherwise
             # leave untouched.
             mode = "axis0" if self._is_tech_group else "none"
-            return _SlicedDatasetView(obj, self._lo, self._hi, mode)
-        return _SlicedGroupView(obj, self._lo, self._hi, self._sys, key)
+            return _SlicedDatasetView(obj, self._nodes, mode)
+        return _SlicedGroupView(obj, self._nodes, self._sys, key)
 
 
 class _SlicedScenarioView:
@@ -661,12 +686,11 @@ class _SlicedScenarioView:
     emulate the per-system mirror that used to live under
     ``/systems/{name}/detailed_results/{scenario}/``."""
 
-    __slots__ = ("_g", "_lo", "_hi", "_sys")
+    __slots__ = ("_g", "_nodes", "_sys")
 
-    def __init__(self, g, lo: int, hi: int, sys_name: str):
+    def __init__(self, g, nodes: np.ndarray, sys_name: str):
         self._g = g
-        self._lo = lo
-        self._hi = hi
+        self._nodes = nodes
         self._sys = sys_name
 
     @property
@@ -698,12 +722,12 @@ class _SlicedScenarioView:
             return self[head][rest]
         if key == "electricity_prices":
             # Derive per-system average from nodal_electricity_prices
-            # sliced to this system's node range, so the time series
+            # at this system's nodes, so the time series
             # reflects the subsystem's price (not the global average).
             if "nodal_electricity_prices" in self._g:
                 nep = self._g["nodal_electricity_prices"]
-                if nep.ndim == 2 and nep.shape[0] >= self._hi:
-                    sl = nep[self._lo:self._hi, :]
+                if nep.ndim == 2 and nep.shape[0] > self._nodes[-1]:
+                    sl = _read_nodes(nep, self._nodes)
                     avg = np.nan_to_num(sl, nan=0.0).mean(axis=0)
                     # A step of a failed dispatch window is NaN at every
                     # node: it stays NaN, not a price of 0
@@ -715,7 +739,7 @@ class _SlicedScenarioView:
         if (key == "demand" and isinstance(obj, _DATASET_T)
                 and demand_is_step_major(obj, _scenario_hours(self._g))):
             # Old file with (hours, nodes) demand: the node axis is axis 1.
-            return _ArrayShim(obj[()][:, self._lo:self._hi].T)
+            return _ArrayShim(_read_nodes(obj, self._nodes, axis=1).T)
         if isinstance(obj, _DATASET_T):
             if key in _SLICE_AXIS0_DATASETS:
                 # Downgrade to no-slicing for legacy 1D layouts where the
@@ -728,8 +752,8 @@ class _SlicedScenarioView:
                 mode = "rooftop"
             else:
                 mode = "none"
-            return _SlicedDatasetView(obj, self._lo, self._hi, mode)
-        return _SlicedGroupView(obj, self._lo, self._hi, self._sys, key)
+            return _SlicedDatasetView(obj, self._nodes, mode)
+        return _SlicedGroupView(obj, self._nodes, self._sys, key)
 
 
 # Type tuples are populated at the end of the slicing-helper block,
@@ -743,22 +767,20 @@ def _open_scenario(h5f: h5py.File, base_prefix: str, sc_key: str):
     Falls back to the legacy per-system mirror when present, so old
     result files keep working unchanged. Either way its per-node arrays
     and per-unit groups hold this system's nodes only: readers must not
-    slice them again with ``_system_node_range`` (a global node range)."""
+    slice them again with ``_system_nodes`` (global node indices)."""
     if not base_prefix:
         return h5f["detailed_results"][sc_key]
     legacy = f"{base_prefix}/detailed_results"
     if legacy in h5f and sc_key in h5f[legacy]:
         return h5f[legacy][sc_key]
-    rng = _system_node_range(h5f, base_prefix)
-    if rng is None or "detailed_results" not in h5f or sc_key not in h5f["detailed_results"]:
+    nodes = _system_nodes(h5f, base_prefix)
+    if nodes is None or "detailed_results" not in h5f or sc_key not in h5f["detailed_results"]:
         # Single-system run, or root data missing — read root straight.
         if "detailed_results" in h5f and sc_key in h5f["detailed_results"]:
             return h5f["detailed_results"][sc_key]
         raise KeyError(sc_key)
     name = base_prefix.split("/")[-1]
-    return _SlicedScenarioView(
-        h5f["detailed_results"][sc_key], rng[0], rng[1], name
-    )
+    return _SlicedScenarioView(h5f["detailed_results"][sc_key], nodes, name)
 
 
 def _open_system_config(h5f: h5py.File, base_prefix: str):
@@ -778,8 +800,8 @@ def _open_system_config(h5f: h5py.File, base_prefix: str):
     if "system_configuration" not in h5f:
         return None
     name = base_prefix.split("/")[-1]
-    rng = _system_node_range(h5f, base_prefix)
-    return _SystemConfigView(h5f["system_configuration"], name, rng)
+    return _SystemConfigView(h5f["system_configuration"], name,
+                             _system_nodes(h5f, base_prefix))
 
 
 class _FilteredConfigGroup:
@@ -892,14 +914,13 @@ class _FilteredConfigGroup:
 
 class _SlicedNodesGroup:
     """Proxy for ``system_configuration/nodes`` that slices the
-    coordinate / name arrays to this system's node range."""
+    coordinate / name arrays to this system's nodes."""
 
-    __slots__ = ("_g", "_lo", "_hi")
+    __slots__ = ("_g", "_nodes")
 
-    def __init__(self, g, lo: int, hi: int):
+    def __init__(self, g, nodes: np.ndarray):
         self._g = g
-        self._lo = lo
-        self._hi = hi
+        self._nodes = nodes
 
     @property
     def attrs(self):
@@ -912,7 +933,7 @@ class _SlicedNodesGroup:
                 return self._n if key == "num_nodes" else None
             def __contains__(self, key):
                 return key == "num_nodes"
-        return _A(self._hi - self._lo)
+        return _A(len(self._nodes))
 
     def __contains__(self, key):
         return key in self._g
@@ -925,7 +946,7 @@ class _SlicedNodesGroup:
 
     def __getitem__(self, key):
         ds = self._g[key]
-        return _ArrayShim(ds[self._lo:self._hi])
+        return _ArrayShim(_read_nodes(ds, self._nodes))
 
 
 class _SystemConfigView:
@@ -940,12 +961,12 @@ class _SystemConfigView:
         "battery_technologies": ("battery_technology", "num_battery_technologies"),
     }
 
-    __slots__ = ("_g", "_sys", "_rng")
+    __slots__ = ("_g", "_sys", "_nodes")
 
-    def __init__(self, g, sys_name: str, rng):
+    def __init__(self, g, sys_name: str, nodes: Optional[np.ndarray]):
         self._g = g
         self._sys = sys_name
-        self._rng = rng
+        self._nodes = nodes
 
     @property
     def attrs(self):
@@ -965,8 +986,8 @@ class _SystemConfigView:
         if key in self._SECTIONS:
             singular, num_attr = self._SECTIONS[key]
             return _FilteredConfigGroup(obj, self._sys, singular, num_attr)
-        if key == "nodes" and self._rng is not None:
-            return _SlicedNodesGroup(obj, self._rng[0], self._rng[1])
+        if key == "nodes" and self._nodes is not None:
+            return _SlicedNodesGroup(obj, self._nodes)
         return obj
 
 
@@ -975,7 +996,7 @@ def _open_summary_results(h5f: h5py.File, base_prefix: str):
 
     Returns the legacy per-system group when present. When absent,
     aggregates the relevant scalars on-the-fly from the root
-    detailed_results sliced to the system's node range, and returns
+    detailed_results at the system's nodes, and returns
     them as a dict-like ``_SyntheticSummary`` shim."""
     if not base_prefix:
         return h5f["summary_results"] if "summary_results" in h5f else None
@@ -984,11 +1005,11 @@ def _open_summary_results(h5f: h5py.File, base_prefix: str):
         return h5f[legacy]
     if "summary_results" not in h5f:
         return None
-    rng = _system_node_range(h5f, base_prefix)
-    if rng is None:
+    nodes = _system_nodes(h5f, base_prefix)
+    if nodes is None:
         return h5f["summary_results"]
     name = base_prefix.split("/")[-1]
-    return _SyntheticSummary(h5f, rng[0], rng[1], name)
+    return _SyntheticSummary(h5f, nodes, name)
 
 
 # ──────────────────────────────────────────────────────────────
@@ -1164,10 +1185,9 @@ class _SyntheticSummary:
     ``loss_of_load``, ``total_cost`` (the last is a copy of the
     system-wide cost since cost is not separable per-system here)."""
 
-    def __init__(self, h5f, lo: int, hi: int, sys_name: str):
+    def __init__(self, h5f, nodes: np.ndarray, sys_name: str):
         self._h5f = h5f
-        self._lo = lo
-        self._hi = hi
+        self._nodes = nodes
         self._sys = sys_name
         self._cache: dict = {}
 
@@ -1215,13 +1235,13 @@ class _SyntheticSummary:
             if key == "co2_emissions":
                 if "CO2_emissions" not in sc:
                     vals.append(0.0); continue
-                arr = sc["CO2_emissions"][self._lo:self._hi]
+                arr = _read_nodes(sc["CO2_emissions"], self._nodes)
                 # steps of a failed dispatch window are NaN
                 vals.append(float(np.nansum(arr)))
             elif key == "loss_of_load":
                 if "loss_load" not in sc:
                     vals.append(0.0); continue
-                arr = sc["loss_load"][self._lo:self._hi]
+                arr = _read_nodes(sc["loss_load"], self._nodes)
                 vals.append(float(np.nansum(arr)))
             elif key == "renewable_penetration":
                 vals.append(self._renewable_penetration_for(sc))
@@ -1307,7 +1327,7 @@ class _SyntheticSummary:
             if not _tech_belongs_to_system(name, self._sys):
                 continue
             ds = g[name]
-            arr = ds[self._lo:self._hi]
+            arr = _read_nodes(ds, self._nodes)
             tot = float(np.nansum(np.clip(arr, 0, None)))
             all_total += tot
             if re_lookup is not None:
@@ -1901,12 +1921,12 @@ def _attr_node_values(val) -> np.ndarray:
         return np.zeros(0)
 
 
-def _config_mw(cfg: dict, key: str, rng) -> float:
+def _config_mw(cfg: dict, key: str, nodes: Optional[np.ndarray]) -> float:
     """``cfg[key]`` (a per-node list over every system's nodes) summed over
-    the node range ``rng`` of a subsystem (all nodes when None)."""
+    the *nodes* of a subsystem (all nodes when None)."""
     mw = _attr_node_values(cfg.get(key, 0.0))
-    if rng is not None and mw.size >= rng[1]:
-        mw = mw[rng[0]:rng[1]]
+    if nodes is not None and mw.size > nodes[-1]:
+        mw = mw[nodes]
     return float(mw.sum())
 
 
@@ -1920,11 +1940,11 @@ def _gen_capacity_in_service(h5f: h5py.File, base_prefix: str, sc) -> float:
         return 0.0
     grp = sc["generation"]
     resolve = _gen_config_resolver(h5f, base_prefix)
-    rng = _system_node_range(h5f, base_prefix)
+    nodes = _system_nodes(h5f, base_prefix)
     total = 0.0
     for gi, name in enumerate(_load_gen_data(sc)):
         total += _config_mw(resolve(name, gi, power_in_service(grp, name)),
-                            "rated_power", rng)
+                            "rated_power", nodes)
     return total
 
 
@@ -9439,7 +9459,7 @@ class UCCommitmentHeatmapChart(QWidget):
             # Each entry is [nodes, hours]. Flatten to per-node rows but
             # only keep rows that actually commit (mix of 0s and 1s) so
             # the heatmap shows decisions, not always-on RE.
-            rng = _system_node_range(h5f, bp)
+            nodes = _system_nodes(h5f, bp)
             units: list[str] = []
             rows: list[list[int]] = []
             num_units: list[int] = []
@@ -9449,9 +9469,6 @@ class UCCommitmentHeatmapChart(QWidget):
                 arr = ds[:]
                 if arr.ndim < 2:
                     continue
-                # Already this system's nodes (_open_scenario); the label
-                # keeps the global node index
-                node_offset = rng[0] if rng is not None else 0
                 if n_hours == 0:
                     n_hours = arr.shape[1]
                 for n_i in range(arr.shape[0]):
@@ -9465,9 +9482,12 @@ class UCCommitmentHeatmapChart(QWidget):
                         # Never on, or the same units online all along —
                         # not interesting for the commitment heatmap.
                         continue
-                    units.append(f"{gen_name} @ n{node_offset + n_i}")
+                    # Already this system's nodes (_open_scenario); the
+                    # label keeps the global node index
+                    node = n_i if nodes is None else int(nodes[n_i])
+                    units.append(f"{gen_name} @ n{node}")
                     rows.append([None if np.isnan(v) else int(v) for v in row])
-                    num_units.append(max(num_units_at(ds, node_offset + n_i),
+                    num_units.append(max(num_units_at(ds, node),
                                          int(r_max)))
         return {
             "year": int(year),
@@ -9913,7 +9933,7 @@ class UCMarginalTechChart(QWidget):
             idx = _uc_select_year_idx(h5f, bp, year_range)
             sc_key, year = scenarios[idx]
             sc = _open_scenario(h5f, bp, sc_key)
-            rng = _system_node_range(h5f, bp)
+            nodes = _system_nodes(h5f, bp)
 
             unit_config = _gen_config_resolver(h5f, bp)
             gen_data = _load_gen_data(sc)
@@ -9992,7 +10012,7 @@ class UCMarginalTechChart(QWidget):
                 mc = _attr_scalar(cfg, "maintenance_cost")
                 var_costs[gi] = fc + mc
                 # MW in service, fall back to observed max.
-                rp = _config_mw(cfg, "rated_power", rng)
+                rp = _config_mw(cfg, "rated_power", nodes)
                 rated[gi] = rp if rp > 0 else _nan_stat(np.nanmax, gen_total[gi, :])
                 techs.append(_tech_bucket_for_gen(cfg, gname))
 
@@ -10232,7 +10252,7 @@ class UCStorageSOCChart(QWidget):
             idx = _uc_select_year_idx(h5f, bp, year_range)
             sc_key, year = scenarios[idx]
             sc = _open_scenario(h5f, bp, sc_key)
-            rng = _system_node_range(h5f, bp)
+            nodes = _system_nodes(h5f, bp)
             tres = _get_temporal_res(h5f)
             bat_config = _bat_config_resolver(h5f, bp)
             soc = _load_bat_data(sc, "battery_soc")
@@ -10270,7 +10290,7 @@ class UCStorageSOCChart(QWidget):
             # (steps of a failed dispatch window are NaN)
             cap_mwh = _nan_stat(np.nanmax, soc_arr.sum(axis=0)) if soc_arr.size else 0.0
             if cap_mwh <= 0:
-                cap_mwh = _config_mw(bat_config(bname, bi), "capacity", rng)
+                cap_mwh = _config_mw(bat_config(bname, bi), "capacity", nodes)
             soc_total = soc_arr.sum(axis=0)[:n_hours]
             soc_pct = (
                 (soc_total / cap_mwh * 100.0) if cap_mwh > 0
@@ -10606,12 +10626,12 @@ class UCLMPByNodeChart(QWidget):
             if "nodal_electricity_prices" not in sc:
                 return {"error": tr("results_charts.err_dataset_missing", name="nodal_electricity_prices")}
             nodal = np.asarray(sc["nodal_electricity_prices"][:], dtype=float)
-            rng = _system_node_range(h5f, bp)
+            nodes = _system_nodes(h5f, bp)
             if nodal.ndim != 2:
                 return {"error": tr("results_charts.err_dataset_not_2d", name="nodal_electricity_prices")}
             # Rows and node names are already this system's (_open_scenario,
             # _open_system_config); the fallback label keeps the global index
-            node_offset = rng[0] if rng is not None else 0
+            index = range(nodal.shape[0]) if nodes is None else nodes.tolist()
             # Try to pull node names from system_configuration.
             node_labels: list[str] = []
             sc_cfg = _open_system_config(h5f, bp)
@@ -10620,18 +10640,17 @@ class UCLMPByNodeChart(QWidget):
                         and "name" in sc_cfg["nodes"]:
                     names = sc_cfg["nodes"]["name"][:]
                     for i in range(nodal.shape[0]):
-                        gi = node_offset + i
                         if i < len(names):
                             v = names[i]
                             if isinstance(v, bytes):
                                 v = v.decode(errors="replace")
                             node_labels.append(str(v))
                         else:
-                            node_labels.append(_default_node_label(gi))
+                            node_labels.append(_default_node_label(index[i]))
             except Exception:
                 node_labels = []
             if not node_labels:
-                node_labels = [_default_node_label(node_offset + i) for i in range(nodal.shape[0])]
+                node_labels = [_default_node_label(index[i]) for i in range(nodal.shape[0])]
 
         if nodal.size == 0:
             return {"error": tr("results_charts.err_empty_lmp")}

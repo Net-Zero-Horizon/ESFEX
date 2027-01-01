@@ -23,6 +23,7 @@ from esfex.config.schema import (  # noqa: E402
     TemporalConfig,
 )
 from esfex.runner import Orchestrator, _demand_weighted_mean, dispatch_re_targets  # noqa: E402
+from esfex.visualization.panels.results_charts import _system_nodes  # noqa: E402
 
 LOAD = 100.0   # MW, both systems
 H = 24
@@ -254,6 +255,9 @@ def test_a_development_zone_counts_for_its_own_system(tmp_path, monkeypatch):
     assert shares["A"][-1] == pytest.approx(0.6, abs=1e-3)
     assert shares["B"][-1] == pytest.approx(0.8, abs=1e-3)
     # The results of each system have its zones too
+    with h5py.File(next((tmp_path / "out").rglob("*.h5"))) as h5:
+        assert h5.attrs["zone_node_subsystem"].tolist() == [0]
+        assert [_system_nodes(h5, f"systems/{name}").tolist() for name in "AB"] == [[0, 2], [1]]
     mapping = orch._build_system_unit_mapping()
     assert {name: m["nodes"] for name, m in mapping.items()} == {"A": [0, 2], "B": [1]}
     path = tmp_path / "alternatives.h5"

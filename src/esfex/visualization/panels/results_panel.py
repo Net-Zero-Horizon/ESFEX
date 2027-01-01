@@ -26,7 +26,8 @@ from esfex.visualization.panels.results_charts import (
     _open_scenario,
     _open_summary_results,
     _open_system_config,
-    _system_node_range,
+    _system_nodes,
+    _system_prefixes,
 )
 
 if TYPE_CHECKING:
@@ -704,18 +705,12 @@ class ResultsPanel(QWidget):
                     # Multi-system runs publish their member names as a
                     # root attribute; we no longer require the (legacy)
                     # ``/systems/`` group to exist.
-                    sub_names = f.attrs.get("subsystem_names")
-                    if sub_names is None and "systems" in f:
-                        sub_names = list(f["systems"].keys())
-                    if sub_names is not None and len(sub_names) > 0:
-                        names_list = [
-                            n.decode() if isinstance(n, bytes) else str(n)
-                            for n in sub_names
-                        ]
-                        for sname in names_list:
+                    prefixes = _system_prefixes(f)
+                    if prefixes:
+                        for sname, prefix in prefixes.items():
                             if sname not in self._h5_files:
                                 self._h5_files[sname] = p
-                                self._base_prefix[sname] = f"systems/{sname}"
+                                self._base_prefix[sname] = prefix
                         if "Global" not in self._h5_files:
                             self._h5_files["Global"] = p
                             # Global uses root-level detailed_results (merged data)
@@ -1338,15 +1333,15 @@ class ResultsPanel(QWidget):
             # at node 0.
             if year > 0:
                 cum = self._cumulative_tech_investments(root, year, base_prefix=base_prefix)
-                rng = _system_node_range(root, base_prefix) if base_prefix else None
-                n_offset = rng[0] if rng is not None else 0
+                nodes = _system_nodes(root, base_prefix) if base_prefix else None
+                position = None if nodes is None else {int(n): i for i, n in enumerate(nodes)}
                 n_nodes = max(1, len(self._get_coords()))
 
                 def _by_node(d: dict[int, dict[int, float]]) -> np.ndarray:
                     arr = np.zeros(n_nodes)
                     for per_node in d.values():
                         for n_idx, mw in per_node.items():
-                            local_idx = n_idx - n_offset
+                            local_idx = n_idx if position is None else position.get(n_idx, -1)
                             if 0 <= local_idx < n_nodes:
                                 arr[local_idx] += mw
                     return arr
@@ -1513,7 +1508,7 @@ class ResultsPanel(QWidget):
         ``investment_*_power_{t}_{n}`` attrs live only on the ROOT
         scenario, keyed by the *global* node index. When
         ``base_prefix`` selects a subsystem we therefore read root
-        attrs and filter each one through the subsystem's node range
+        attrs and keep those at the subsystem's nodes
         (mirrors what ``dashboard_loader._investment_mw`` does)."""
         gen_inv: dict[int, dict[int, float]] = {}
         bat_pow: dict[int, dict[int, float]] = {}
@@ -1522,7 +1517,7 @@ class ResultsPanel(QWidget):
         if "detailed_results" not in root:
             return {"gen": gen_inv, "bat_pow": bat_pow, "bat_cap": bat_cap}
 
-        rng = _system_node_range(root, base_prefix) if base_prefix else None
+        nodes = _system_nodes(root, base_prefix) if base_prefix else None
         dr = root["detailed_results"]
         for sc_key in dr:
             sc = dr[sc_key]
@@ -1541,7 +1536,7 @@ class ResultsPanel(QWidget):
                     # All variants encode the global node index in the
                     # last underscore-segment.
                     n_idx = int(parts[-1])
-                    if rng is not None and not (rng[0] <= n_idx < rng[1]):
+                    if nodes is not None and n_idx not in nodes:
                         continue
                     if rest.startswith("tech_investment_power_") and len(parts) >= 5:
                         t_idx = int(parts[3])
@@ -1737,14 +1732,14 @@ class ResultsPanel(QWidget):
         # piling every MW onto node 0.
         cum_inv = self._cumulative_tech_investments(root, year, base_prefix=base_prefix)
         tech_cfg = self._tech_index_to_label(root, base_prefix=base_prefix)
-        rng = _system_node_range(root, base_prefix) if base_prefix else None
-        n_offset = rng[0] if rng is not None else 0
+        nodes = _system_nodes(root, base_prefix) if base_prefix else None
+        position = None if nodes is None else {int(n): i for i, n in enumerate(nodes)}
         for t_idx, per_node in cum_inv.get("gen", {}).items():
             label = tech_cfg.get(t_idx, f"Tech {t_idx}")
             tech_type = _label_and_color(label)
             arr = np.zeros(n_nodes)
             for n_idx, mw in per_node.items():
-                local_idx = n_idx - n_offset
+                local_idx = n_idx if position is None else position.get(n_idx, -1)
                 if 0 <= local_idx < n_nodes:
                     arr[local_idx] += mw
             _add(tech_type, arr)

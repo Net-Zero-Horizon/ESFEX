@@ -467,6 +467,17 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **The results window of a run of one system shows its generation.** The
+  window opens with the system selected, and its view picked the units by
+  the system's prefix, which their names only have in a run of several: the
+  charts of generation and investment were empty until "Global" was chosen.
+- **The Studio shows a system of a joint run with its development zones.**
+  The results of one system (charts, tables, map and dashboard) left out the
+  nodes of its zones: in a test file, 40 of the 140 MWh its units generated
+  showed. They now include what is generated, built and paid there. The
+  results file says whose each zone is in the new attribute
+  `zone_node_subsystem`; the results of earlier runs do not say it, and show
+  as before until the case is run again.
 - **A development zone counts for its own system in the plan.** In a run of
   several systems, the nodes of the development zones come after those of
   every system, and the plan took all of them as the last system's: what was

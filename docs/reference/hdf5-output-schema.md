@@ -88,7 +88,8 @@ A group can be present and empty, for example the battery groups in a run withou
 | `num_systems` | int | Number of systems in the meta-network |
 | `subsystem_names` | string[] | System names, in node order |
 | `subsystem_offsets` | int[] | First node index of each system |
-| `subsystem_node_counts` | int[] | Number of nodes of each system |
+| `subsystem_node_counts` | int[] | Number of nodes of each system, without its development zones |
+| `zone_node_subsystem` | int[] | Runs with [development zones](../user-guide/development-zones.md) only: the system of each zone node, as its index in `subsystem_names`. The zone nodes come after every system's nodes, in this order |
 | `export_complete` | bool | `True` once the run finished and the file was finalized |
 | `last_update` | string | ISO 8601 timestamp of the last year written |
 | `export_timestamp` | string | ISO 8601 timestamp of finalization |
