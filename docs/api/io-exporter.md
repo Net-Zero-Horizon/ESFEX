@@ -230,7 +230,7 @@ results_20260215_143000.h5
                 technology_selling_prices/
                     Solar_PV/
                         [attrs] total_generation, total_revenue,
-                                average_selling_price, technology_type
+                                average_selling_price, technology_type, units
                         prices_weights [N x 3]  (price, generation, timestep)
                     ...
 ```

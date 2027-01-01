@@ -559,10 +559,11 @@ Revenue analysis, one group per generator (despite the group name, not per techn
 
 | Attribute | Type | Description |
 |-----------|------|-------------|
-| `total_generation` | float | Sum of hourly output over nodes and hours (MW·step) |
-| `total_revenue` | float | Sum of price × output |
+| `total_generation` | float | Energy sold over nodes and hours (MWh) |
+| `total_revenue` | float | Sum of price × energy ($) |
 | `average_selling_price` | float | `total_revenue / total_generation` ($/MWh) |
 | `technology_type` | string | Generator type |
+| `units` | string | Units of the first three. Files without it have `total_generation` and `total_revenue` as sums over the steps: multiply them by `temporal_resolution_hours` |
 
 **Dataset: `prices_weights`**
 

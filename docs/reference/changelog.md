@@ -467,6 +467,19 @@ Per-release notes are also published on the
 
 ### Fixed
 
+- **Energy and income count the hours of each step.** With steps longer than
+  one hour, `total_generation` and `total_revenue` in
+  `technology_selling_prices/` were sums over the steps: with 2-hour steps,
+  half of the MWh and of the dollars. So were, in the Studio, the charts of
+  income and cash flow, the energy of the generation mix and of the
+  batteries, the generation of the dashboard, the CO₂ of one system in its
+  trajectory, the total of load shedding and curtailment of a unit commitment
+  run, and the yearly totals of the map. The charts by hour also numbered the
+  steps instead of the hours, and counted them as hours. Results with 1-hour
+  steps do not change. The groups of sales now state their `units`, and the
+  Studio converts the files that do not have it.
+- **The net load duration chart gives the right share of hours with a
+  surplus.** It divided the hours by the 101 points of the curve.
 - **The Studio shows each system of a joint run with its own figures.** The
   chart of system metrics gave every system the renewable share and the
   income of the whole run, and divided the cost of the whole run by the

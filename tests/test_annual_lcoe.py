@@ -393,9 +393,8 @@ def test_the_margin_is_against_the_lcoe(tmp_path):
     from esfex.visualization.panels import results_charts as rc
 
     chart = rc.RevenueProfitabilityChart
-    fake = SimpleNamespace(_walk_selling_prices=chart._walk_selling_prices)
     for name, hourly, lcoe, margin in (("r.h5", False, 90.0, -12.5), ("old.h5", True, None, None)):
-        out = chart._build_payload(fake, _charts_file(tmp_path / name, hourly), [2025])
+        out = chart._build_payload(None, _charts_file(tmp_path / name, hourly), [2025])
         solar = [s for s in out["summary"] if s["lcoe"] == lcoe]
         assert solar and any(s["margin_pct"] == (margin and pytest.approx(margin)) for s in solar)
 

@@ -23,6 +23,7 @@ from esfex.visualization.i18n import tr
 from esfex.visualization.panels.results_charts import (
     _DATASET_T,
     _GROUP_T,
+    _get_temporal_res,
     _open_scenario,
     _open_summary_results,
     _open_system_config,
@@ -1261,7 +1262,9 @@ class ResultsPanel(QWidget):
         aggregation: str, root: Any,
         year: int = 0, base_prefix: str = "",
     ) -> Optional[np.ndarray]:
-        """Extract per-node scalar values from HDF5 scenario."""
+        """Extract per-node scalar values from HDF5 scenario (sums over the
+        year: MWh, tonnes)."""
+        tres = _get_temporal_res(root)
 
         if aggregation == "sum_gens_hours":
             if hdf5_key not in scenario:
@@ -1277,7 +1280,7 @@ class ResultsPanel(QWidget):
                 else:
                     n = min(len(total), len(gen_sum))
                     total[:n] += gen_sum[:n]
-            return total
+            return None if total is None else total * tres
 
         elif aggregation == "ratio":
             if "generation" not in scenario:
@@ -1311,7 +1314,7 @@ class ResultsPanel(QWidget):
         elif aggregation == "sum_hours":
             if hdf5_key not in scenario:
                 return None
-            return np.atleast_1d(np.nansum(scenario[hdf5_key][:], axis=-1))
+            return np.atleast_1d(np.nansum(scenario[hdf5_key][:], axis=-1)) * tres
 
         elif aggregation == "sum_gens":
             # Try reading from dataset first

@@ -9033,6 +9033,7 @@ class Orchestrator:
         # --- Technology selling prices ---
         if result.gen_output is not None and result.prices is not None:
             tech_prices = {}
+            step_hours = self.config.temporal.resolution_hours
             n_gen = result.gen_output.shape[0]
             hours = result.gen_output.shape[2]
             # Keyed by the unit's HDF5 dataset name: unique (homonymous
@@ -9060,8 +9061,8 @@ class Orchestrator:
                 if rows:
                     tech_prices[name] = {
                         "prices_weights": np.array(rows),
-                        "total_generation": total_gen,
-                        "total_revenue": total_rev,
+                        "total_generation": total_gen * step_hours,
+                        "total_revenue": total_rev * step_hours,
                         "average_selling_price": total_rev / total_gen if total_gen > 0 else 0.0,
                         "technology_type": gen.type,
                     }
@@ -11175,6 +11176,8 @@ class Orchestrator:
                     tech_group.attrs["total_generation"] = data["total_generation"]
                     tech_group.attrs["total_revenue"] = data["total_revenue"]
                     tech_group.attrs["average_selling_price"] = data["average_selling_price"]
+                    # Files without it hold sums over steps, not over hours
+                    tech_group.attrs["units"] = "MWh, $, $/MWh"
                     tech_group.attrs["technology_type"] = data["technology_type"]
                     if data["prices_weights"] is not None and len(data["prices_weights"]) > 0:
                         ds = tech_group.create_dataset(
