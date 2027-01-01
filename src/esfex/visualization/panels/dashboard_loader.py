@@ -32,6 +32,7 @@ from esfex.visualization.panels.results_charts import (
     _open_system_config,
     _sorted_scenarios,
     _system_nodes,
+    _hours_of,
     _DATASET_T,
     _GROUP_T,
 )
@@ -544,7 +545,7 @@ class DashboardLoader:
             return default_color
 
         trajectory = {
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "lmp": [float(v) for v in ep],
             "load_shed_mw": [float(v) for v in load_shed],
             "demand_mw": [float(v) for v in demand],
@@ -595,7 +596,7 @@ class DashboardLoader:
             })
 
         mix = {
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "series_pos": series,
             "series_neg": series_neg,
             "demand_mw": [float(v) for v in demand],
@@ -876,6 +877,7 @@ class DashboardLoader:
         # Renewable GWh per year by the units' own rule; None for a year
         # whose datasets do not carry it (older exports)
         re_gwh: list[Optional[float]] = []
+        tres = int(f.attrs.get("temporal_resolution_hours", 1))
         for y in years_view:
             sc_key = f"year_{y}_threshold_0"
             try:
@@ -900,7 +902,7 @@ class DashboardLoader:
                     tech = self._canonical_tech(gen_name, fuel_map, system)
                 # arr shape is [nodes, hours] — sum over both axes for
                 # annual generation in MWh; convert to GWh.
-                total_gwh = float(np.nansum(arr)) / 1000.0
+                total_gwh = float(np.nansum(arr)) * tres / 1000.0
                 year_totals[tech] = year_totals.get(tech, 0.0) + total_gwh
                 is_re = (_unit_is_renewable(gen_grp, gen_name)
                          if gen_grp is not None else None)
@@ -1666,7 +1668,8 @@ class DashboardLoader:
             })
 
         return {
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(
+                n_hours, int(f.attrs.get("temporal_resolution_hours", 1))),
             "series": series,
         }
 

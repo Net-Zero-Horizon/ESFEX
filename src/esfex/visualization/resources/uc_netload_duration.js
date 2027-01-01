@@ -11,7 +11,7 @@
  *   { year, pct_hours: [0..100],
  *     demand_sorted: [...], net_load_sorted: [...],
  *     peak_demand_mw, peak_netload_mw,
- *     min_netload_mw, hours_negative_netload }
+ *     min_netload_mw, pct_negative_netload }
  */
 "use strict";
 
@@ -63,8 +63,8 @@ function renderDuration(data) {
         hovertemplate: hoverTop + "<extra>" + _t("web.charts.uc_netload_duration.extra_net") + "</extra>",
     });
 
-    const negFrac = data.hours_negative_netload > 0
-        ? _t("web.charts.uc_netload_duration.surplus_share", { pct: (100 * data.hours_negative_netload / x.length).toFixed(1) })
+    const negFrac = data.pct_negative_netload > 0
+        ? _t("web.charts.uc_netload_duration.surplus_share", { pct: data.pct_negative_netload.toFixed(1) })
         : _t("web.charts.uc_netload_duration.no_surplus");
     const subTitle =
         [_t("web.charts.uc_netload_duration.peak_gross", { mw: data.peak_demand_mw.toFixed(0) }),

@@ -171,8 +171,7 @@ def test_a_system_does_not_show_figures_of_the_whole_run(tmp_path, qapp):
                                        [], [], [], base_prefix=bp)
             got[name] = (m["re_pen"], m["lcoe_sys"])
             target[name] = sc.attrs["master_re_target"]
-            income[name] = sum(a["total_revenue"] for _, a in
-                               chart._walk_selling(sc["technology_selling_prices"]))
+            income[name] = sum(usd for _, usd, _ in rc._unit_sales(sc, 1))
             assert ("total_cost" in sc.attrs) == (name == "Global")
     # A burns at 1, 1 and 10 $/MWh in its nodes 0, 1 and 4; B at 2
     assert got["A"] == pytest.approx((0.0, (1 + 2 + 5 * 10) / 8))

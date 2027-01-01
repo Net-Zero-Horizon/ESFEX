@@ -201,8 +201,43 @@ def _trim_year(arr: np.ndarray, temporal_res: int = 1) -> np.ndarray:
     return arr
 
 
+def _hours_of(n_steps: int, tres: int) -> list[int]:
+    """The hour at which each of *n_steps* steps of *tres* hours starts."""
+    return list(range(0, n_steps * tres, tres))
+
+
+def _unit_sales(sc, tres: int):
+    """``(unit, $, MWh)`` sold by each unit in a year
+    (``technology_selling_prices``). In older files, whose groups have no
+    ``units``, both are sums over the steps, not over their hours."""
+    if "technology_selling_prices" not in sc:
+        return
+
+    def walk(grp, prefix=""):
+        for k in grp:
+            item = grp[k]
+            if not isinstance(item, _GROUP_T):
+                continue
+            full = f"{prefix}/{k}" if prefix else k
+            if "prices_weights" in item:
+                a = item.attrs
+                hours = 1 if "units" in a else tres
+                yield (full, float(a.get("total_revenue", 0.0)) * hours,
+                       float(a.get("total_generation", 0.0)) * hours)
+            else:
+                yield from walk(item, full)
+
+    yield from walk(sc["technology_selling_prices"])
+
+
+def _energy(power: np.ndarray, resolution: str, tres: int) -> np.ndarray:
+    """MWh per day/month/year of a series of MW in steps of *tres* hours."""
+    return _aggregate(power, resolution, tres) * tres
+
+
 def _aggregate(data: np.ndarray, resolution: str, temporal_res: int = 1) -> np.ndarray:
-    """Aggregate hourly-resolution data to daily/monthly/yearly.
+    """Sums of the steps' values per day/month/year (MW give MW·step: see
+    :func:`_energy`).
 
     Data is first trimmed to at most one year (8760 / temporal_res steps)
     to avoid length mismatches from rolling-horizon overlap. Steps of a
@@ -1251,12 +1286,12 @@ class _SyntheticSummary:
                     vals.append(0.0); continue
                 arr = _read_nodes(sc["CO2_emissions"], self._nodes)
                 # steps of a failed dispatch window are NaN
-                vals.append(float(np.nansum(arr)))
+                vals.append(float(np.nansum(arr)) * _get_temporal_res(self._h5f))
             elif key == "loss_of_load":
                 if "loss_load" not in sc:
                     vals.append(0.0); continue
                 arr = _read_nodes(sc["loss_load"], self._nodes)
-                vals.append(float(np.nansum(arr)))
+                vals.append(float(np.nansum(arr)) * _get_temporal_res(self._h5f))
             elif key == "renewable_penetration":
                 vals.append(self._renewable_penetration_for(sc))
         return np.asarray(vals)
@@ -1829,7 +1864,7 @@ def _aggregate_by_technology(
     gen_data: dict[str, np.ndarray], tres: int, resolution: str = "monthly",
     gen_tech_map: dict[str, dict] | None = None,
 ) -> dict[str, np.ndarray]:
-    """Aggregate generation data by technology.
+    """Energy (MWh) generated per technology.
 
     Takes ``{gen_name: array}`` and returns
     ``{tech_label: summed_aggregated_array}``. When ``gen_tech_map``
@@ -1848,7 +1883,7 @@ def _aggregate_by_technology(
         else:
             label, _ = _canonical_tech_name(name)
         total = _sum_nodes(arr) if arr.ndim >= 2 else arr
-        agg = _aggregate(total, resolution, tres)
+        agg = _energy(total, resolution, tres)
         if label in tech_agg:
             ml = min(len(tech_agg[label]), len(agg))
             tech_agg[label][:ml] += agg[:ml]
@@ -2604,7 +2639,7 @@ class GenerationMixChart(QWidget):
                         for bname, arr in bat.items():
                             battery_entry_names.add(bname)
                             t = _sum_nodes(arr) if arr.ndim >= 2 else arr
-                            m = np.array(_aggregate(t, "monthly", tres))
+                            m = np.array(_energy(t, "monthly", tres))
                             if year_total is None:
                                 year_total = m
                             else:
@@ -2620,7 +2655,7 @@ class GenerationMixChart(QWidget):
                     for bname, arr in bat_spill.items():
                         battery_entry_names.add(bname)
                         t = _sum_nodes(arr) if arr.ndim >= 2 else arr
-                        m = np.array(_aggregate(t, "monthly", tres))
+                        m = np.array(_energy(t, "monthly", tres))
                         if year_spill is None:
                             year_spill = m
                         else:
@@ -2634,13 +2669,13 @@ class GenerationMixChart(QWidget):
                     if ev_key in sc:
                         ev_arr = sc[ev_key][:]
                         t = _sum_nodes(ev_arr) if ev_arr.ndim >= 2 else ev_arr
-                        m = _aggregate(t, "monthly", tres)
+                        m = _energy(t, "monthly", tres)
                         all_gen.setdefault(ev_label, []).extend(m.tolist())
 
                 if "curtailment" in sc:
                     curt = sc["curtailment"][:]
                     ct = _sum_nodes(curt) if curt.ndim >= 2 else curt
-                    cm = _aggregate(ct, "monthly", tres)
+                    cm = _energy(ct, "monthly", tres)
                     all_gen.setdefault("Curtailment", []).extend(cm.tolist())
 
                 for rkey, rlabel in [("reserve_dynamic", "Dynamic reserve"),
@@ -2648,20 +2683,20 @@ class GenerationMixChart(QWidget):
                     if rkey in sc:
                         rd = sc[rkey][:]
                         rt = _sum_nodes(rd) if rd.ndim >= 2 else rd
-                        rm = _aggregate(rt, "monthly", tres)
+                        rm = _energy(rt, "monthly", tres)
                         all_gen.setdefault(rlabel, []).extend(rm.tolist())
 
                 if "demand" in sc:
                     dem = _demand_node_hours(sc)
                     dt = _sum_nodes(dem) if dem.ndim >= 2 else dem
-                    dm = _aggregate(dt, "monthly", tres)
+                    dm = _energy(dt, "monthly", tres)
                     demand_all.extend(dm.tolist())
                     months_this_year = max(months_this_year, len(dm))
 
                 if "rooftop_generation" in sc:
                     rg = sc["rooftop_generation"][:]
                     rgt = _sum_nodes(rg) if rg.ndim >= 2 else rg
-                    rgm = _aggregate(rgt, "monthly", tres)
+                    rgm = _energy(rgt, "monthly", tres)
                     all_gen.setdefault("Solar rooftop", []).extend(rgm.tolist())
 
                 if months_this_year == 0:
@@ -3146,7 +3181,7 @@ class BatteryHeatmapChart(QWidget):
                 # Subplot a) is now discharge-only — "how much energy
                 # the batteries actually delivered each month", easier
                 # to read than the prior signed net flow.
-                monthly = _aggregate(total_d, "monthly", tres)
+                monthly = _energy(total_d, "monthly", tres)
                 if len(monthly) > 0:
                     if len(monthly) < 12:
                         monthly = np.pad(monthly, (0, 12 - len(monthly)),
@@ -3408,9 +3443,9 @@ class BatteryOperationChart(QWidget):
                 c_total = _total(charge_d)
                 d_total = _total(discharge_d)
                 s_total = _total(spillage_d)
-                c_agg = _aggregate(c_total, self._resolution, tres) / 1e3
-                d_agg = _aggregate(d_total, self._resolution, tres) / 1e3
-                s_agg = _aggregate(s_total, self._resolution, tres) / 1e3
+                c_agg = _energy(c_total, self._resolution, tres) / 1e3
+                d_agg = _energy(d_total, self._resolution, tres) / 1e3
+                s_agg = _energy(s_total, self._resolution, tres) / 1e3
                 # Pad shorter series so all three line up — same reason
                 # as the single-year version: a missing spillage series
                 # would otherwise collapse the year's block to length 1.
@@ -4591,6 +4626,7 @@ class InterNodeFlowsChart(QWidget):
         single UC year scenario."""
         year_range = kw.get("year_range")
         with _open_h5(h5_path) as h5f:
+            tres = _get_temporal_res(h5f)
             node_names = _get_node_names(h5f, bp)
             scenarios = list(_sorted_scenarios(h5f, bp))
             if not scenarios:
@@ -4641,7 +4677,7 @@ class InterNodeFlowsChart(QWidget):
         return {
             "mode": "uc",
             "year": int(year),
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "nodes": nodes_payload,
         }
 
@@ -6931,20 +6967,6 @@ class RevenueProfitabilityChart(QWidget):
 
     # ── Payload builder ──────────────────────────────────────────
 
-    @staticmethod
-    def _walk_selling_prices(grp, prefix=""):
-        """Recursively yield (full_name, attrs) for every leaf group that
-        carries a ``prices_weights`` dataset (i.e. an actual generator)."""
-        for k in grp:
-            item = grp[k]
-            if not isinstance(item, _GROUP_T):
-                continue
-            full = f"{prefix}/{k}" if prefix else k
-            if "prices_weights" in item:
-                yield full, dict(item.attrs)
-            else:
-                yield from RevenueProfitabilityChart._walk_selling_prices(item, full)
-
     def _build_payload(self, h5_path: Path, years: list[int], **kw) -> dict:
         bp = kw.get("base_prefix", "")
         # {year: {fuel_bucket: {revenue_$, gen_mwh}}}
@@ -6990,16 +7012,13 @@ class RevenueProfitabilityChart(QWidget):
                 sc = _open_scenario(h5f, bp, sc_key)
                 year_buckets: dict[str, dict[str, float]] = {}
 
-                if "technology_selling_prices" in sc:
-                    for name, attrs in self._walk_selling_prices(sc["technology_selling_prices"]):
-                        rev = float(attrs.get("total_revenue", 0.0))
-                        gen = float(attrs.get("total_generation", 0.0))
-                        bucket, color = _resolve_bucket(name)
-                        b = year_buckets.setdefault(bucket, {"revenue": 0.0, "gen_mwh": 0.0})
-                        b["revenue"] += rev
-                        b["gen_mwh"] += gen
-                        if bucket not in bucket_color:
-                            bucket_color[bucket] = color
+                for name, rev, gen in _unit_sales(sc, _get_temporal_res(h5f)):
+                    bucket, color = _resolve_bucket(name)
+                    b = year_buckets.setdefault(bucket, {"revenue": 0.0, "gen_mwh": 0.0})
+                    b["revenue"] += rev
+                    b["gen_mwh"] += gen
+                    if bucket not in bucket_color:
+                        bucket_color[bucket] = color
 
                 for name, (_, _, costed, cost) in _unit_energy_and_cost(sc, False):
                     bucket, _color = _resolve_bucket(name)
@@ -7583,18 +7602,6 @@ class CashFlowChart(QWidget):
         self._view.page().printToPdf(str(file_path))
 
     @staticmethod
-    def _walk_selling_prices(grp, prefix=""):
-        for k in grp:
-            item = grp[k]
-            if not isinstance(item, _GROUP_T):
-                continue
-            full = f"{prefix}/{k}" if prefix else k
-            if "prices_weights" in item:
-                yield full, dict(item.attrs)
-            else:
-                yield from CashFlowChart._walk_selling_prices(item, full)
-
-    @staticmethod
     def _scalar_avg_cost(value) -> float:
         """Coerce gen_config cost fields (scalar, list, np array, string)
         into a single non-negative average."""
@@ -7648,11 +7655,7 @@ class CashFlowChart(QWidget):
                 yr_list.append(int(year))
 
                 # Revenue
-                year_rev = 0.0
-                if "technology_selling_prices" in sc:
-                    for _name, attrs in self._walk_selling_prices(sc["technology_selling_prices"]):
-                        year_rev += float(attrs.get("total_revenue", 0.0))
-                revenue.append(year_rev)
+                revenue.append(sum(usd for _, usd, _ in _unit_sales(sc, tres)))
 
                 # Fuel cost & CO₂ cost from generation × per-gen rates
                 gen_data = _load_gen_data(sc)
@@ -8154,10 +8157,7 @@ class SystemMetricsEvolutionChart(QWidget):
             # scenarios we just iterated.
             for sc_key, year in _sorted_scenarios(h5f, bp):
                 sc = _open_scenario(h5f, bp, sc_key)
-                rev = 0.0
-                if "technology_selling_prices" in sc:
-                    for _name, attrs in self._walk_selling(sc["technology_selling_prices"]):
-                        rev += float(attrs.get("total_revenue", 0.0))
+                rev = sum(usd for _, usd, _ in _unit_sales(sc, tres))
                 inv = per_year_metrics.get(int(year), {}).get("inv_cost", 0.0) * 1e6
                 per_year_metrics.setdefault(int(year), {})["net_cf"] = (rev - inv) / 1e6
 
@@ -8212,17 +8212,6 @@ class SystemMetricsEvolutionChart(QWidget):
             "metrics": metrics_payload,
         }
 
-    @staticmethod
-    def _walk_selling(grp, prefix=""):
-        for k in grp:
-            item = grp[k]
-            if not isinstance(item, _GROUP_T):
-                continue
-            full = f"{prefix}/{k}" if prefix else k
-            if "prices_weights" in item:
-                yield full, dict(item.attrs)
-            else:
-                yield from SystemMetricsEvolutionChart._walk_selling(item, full)
 
 
 def _fmt_val(v: float) -> str:
@@ -8517,7 +8506,7 @@ class FlexReliabilityChart(QWidget):
         return {
             "mode": "uc",
             "year": int(year),
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "net_load_mw": [float(v) for v in net],
             "ramp_mw_h": [float(v) for v in ramp],
             "ramp_sorted_mw_h": [float(v) for v in ramp_sorted],
@@ -9378,7 +9367,7 @@ class UCHourlyPriceChart(QWidget):
             if "electricity_prices" not in sc:
                 return {"error": tr("results_charts.err_prices_missing_dual", name="electricity_prices")}
             sys_avg = sc["electricity_prices"][:]
-            hours = list(range(int(len(sys_avg))))
+            hours = _hours_of(len(sys_avg), _get_temporal_res(h5f))
             node_min = node_max = None
             if "nodal_electricity_prices" in sc:
                 nodal = sc["nodal_electricity_prices"][:]
@@ -9472,6 +9461,7 @@ class UCCommitmentHeatmapChart(QWidget):
         bp = kw.get("base_prefix", "")
         year_range = kw.get("year_range")
         with _open_h5(h5_path) as h5f:
+            tres = _get_temporal_res(h5f)
             scenarios = list(_sorted_scenarios(h5f, bp))
             if not scenarios:
                 return {"error": tr("results_charts.err_no_scenarios")}
@@ -9516,7 +9506,7 @@ class UCCommitmentHeatmapChart(QWidget):
                                          int(r_max)))
         return {
             "year": int(year),
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "units": units,
             "status": rows,
             "num_units": num_units,
@@ -9585,6 +9575,7 @@ class UCDispatchStackChart(QWidget):
         bp = kw.get("base_prefix", "")
         year_range = kw.get("year_range")
         with _open_h5(h5_path) as h5f:
+            tres = _get_temporal_res(h5f)
             scenarios = list(_sorted_scenarios(h5f, bp))
             if not scenarios:
                 return {"error": tr("results_charts.err_no_scenarios")}
@@ -9662,7 +9653,7 @@ class UCDispatchStackChart(QWidget):
 
         return {
             "year": int(year),
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             # Keys are the fuel buckets of _tech_bucket_for_gen, shown
             # translated (the JS uses them as names and colour keys).
             "gen_by_tech": {
@@ -9816,6 +9807,7 @@ class UCLoadShedCurtailmentChart(QWidget):
         bp = kw.get("base_prefix", "")
         year_range = kw.get("year_range")
         with _open_h5(h5_path) as h5f:
+            tres = _get_temporal_res(h5f)
             scenarios = list(_sorted_scenarios(h5f, bp))
             if not scenarios:
                 return {"error": tr("results_charts.err_no_scenarios")}
@@ -9864,20 +9856,20 @@ class UCLoadShedCurtailmentChart(QWidget):
         dem = _fit(dem)
 
         # Steps of a failed dispatch window are NaN: totals skip them
-        ls_cum = np.nancumsum(ls)
-        curt_cum = np.nancumsum(curt)
+        ls_cum = np.nancumsum(ls) * tres
+        curt_cum = np.nancumsum(curt) * tres
 
         return {
             "year": int(year),
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "load_shed_mw": [float(v) for v in ls],
             "curtailment_mw": [float(v) for v in curt],
             "load_shed_cum_mwh": [float(v) for v in ls_cum],
             "curtailment_cum_mwh": [float(v) for v in curt_cum],
-            "demand_total_mwh": float(np.nansum(dem)),
-            "load_shed_total_mwh": float(np.nansum(ls)),
+            "demand_total_mwh": float(np.nansum(dem)) * tres,
+            "load_shed_total_mwh": float(np.nansum(ls)) * tres,
             "load_shed_max_mw": _nan_stat(np.nanmax, ls),
-            "curtailment_total_mwh": float(np.nansum(curt)),
+            "curtailment_total_mwh": float(np.nansum(curt)) * tres,
             "curtailment_max_mw": _nan_stat(np.nanmax, curt),
         }
 
@@ -9952,6 +9944,7 @@ class UCMarginalTechChart(QWidget):
         bp = kw.get("base_prefix", "")
         year_range = kw.get("year_range")
         with _open_h5(h5_path) as h5f:
+            tres = _get_temporal_res(h5f)
             scenarios = list(_sorted_scenarios(h5f, bp))
             if not scenarios:
                 return {"error": tr("results_charts.err_no_scenarios")}
@@ -10095,11 +10088,11 @@ class UCMarginalTechChart(QWidget):
         # Count hours per tech.
         hours_marginal = {}
         for lbl in unique_techs:
-            hours_marginal[lbl] = int(((marginal_idx == label_to_idx[lbl]) & ~failed).sum())
+            hours_marginal[lbl] = int(((marginal_idx == label_to_idx[lbl]) & ~failed).sum()) * tres
 
         return {
             "year": int(year),
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "tech_indices": list(range(len(unique_techs))),
             # Buckets and "Load shed" shown translated; the JS matches
             # hours_marginal keys against tech_labels, so both use it.
@@ -10174,6 +10167,7 @@ class UCPriceDurationChart(QWidget):
         bp = kw.get("base_prefix", "")
         year_range = kw.get("year_range")
         with _open_h5(h5_path) as h5f:
+            tres = _get_temporal_res(h5f)
             scenarios = list(_sorted_scenarios(h5f, bp))
             if not scenarios:
                 return {"error": tr("results_charts.err_no_scenarios")}
@@ -10197,7 +10191,7 @@ class UCPriceDurationChart(QWidget):
         source_x = np.linspace(0.0, 100.0, n)
         resampled = np.interp(pct, source_x, sorted_prices)
         p95 = float(np.percentile(prices, 95))
-        scarcity_hours = int((prices >= p95).sum())
+        scarcity_hours = int((prices >= p95).sum()) * tres
         return {
             "year": int(year),
             "sorted_prices": [float(v) for v in resampled],
@@ -10340,7 +10334,7 @@ class UCStorageSOCChart(QWidget):
 
         return {
             "year": int(year),
-            "hours": list(range(n_hours)),
+            "hours": _hours_of(n_hours, tres),
             "days": list(range(1, n_days + 1)),
             "batteries": bat_names,
             **out,
@@ -10460,7 +10454,7 @@ class UCNetLoadDurationChart(QWidget):
             "peak_demand_mw": float(demand_ok.max()),
             "peak_netload_mw": float(net_ok.max()),
             "min_netload_mw": float(net_ok.min()),
-            "hours_negative_netload": int((net_load < 0).sum()),
+            "pct_negative_netload": float((net_ok < 0).mean() * 100.0),
         }
 
 
@@ -10642,6 +10636,7 @@ class UCLMPByNodeChart(QWidget):
         bp = kw.get("base_prefix", "")
         year_range = kw.get("year_range")
         with _open_h5(h5_path) as h5f:
+            tres = _get_temporal_res(h5f)
             scenarios = list(_sorted_scenarios(h5f, bp))
             if not scenarios:
                 return {"error": tr("results_charts.err_no_scenarios")}
@@ -10682,7 +10677,7 @@ class UCLMPByNodeChart(QWidget):
 
         return {
             "year": int(year),
-            "hours": list(range(nodal.shape[1])),
+            "hours": _hours_of(nodal.shape[1], tres),
             "nodes": node_labels,
             "z": [[float(v) for v in row] for row in nodal],
             # mean over the dispatched steps (a failed window's are NaN)
