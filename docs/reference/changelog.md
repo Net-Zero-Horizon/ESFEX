@@ -1251,6 +1251,15 @@ as the entries after it leave it, and its times were measured then.
 
 ### Fixed
 
+- **The model clock keeps its standard offset in a year that is all
+  daylight saving time.** The offset of a zone was the smaller one of
+  1 January and 1 July of the current year. Cuba keeps its daylight saving
+  time from March 2026 to November 2027, so with the 2026f time zone
+  database the clock `America/Havana` went from UTC-5 to UTC-4 on 1 January
+  2027, and the series written from that day were one hour away from those
+  of the same case written before. The daylight saving time in force is now
+  taken out of both offsets.
+
 - **Energy and income count the hours of each step.** With steps longer than
   one hour, `total_generation` and `total_revenue` in
   `technology_selling_prices/` were sums over the steps: with 2-hour steps,
