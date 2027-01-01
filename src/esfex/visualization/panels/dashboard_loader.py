@@ -841,10 +841,12 @@ class DashboardLoader:
                 ]
             return [None] * len(years_view)
 
-        # Read per-system first so each subsystem's trajectory shows
-        # its own cost curve; fall back to the root only when the
-        # per-system summary is absent.
+        # The summary's cost is the whole run's. One system of a joint run
+        # has the cost of its own units, as in its Total Cost card.
         cost = _vec("total_cost", prefer_root=False)
+        if _system_nodes(f, bp) is not None:
+            own = [self._per_system_cost(f, bp, y) for y in years_view]
+            cost = [None if c is None else c["total"] for c in own]
         re_pen = _vec("renewable_penetration")
         co2 = _vec("co2_emissions")
 

@@ -424,14 +424,19 @@ _SLICE_AXIS0_DATASETS = frozenset({
 })
 # 3D ``[N, N, T]``.
 _SLICE_BOTH_AXES_DATASETS = frozenset({"power_flow"})
-# Scenario-level groups whose direct dataset children are per-tech
-# ``[N, T]`` arrays. Member keys are filtered to system-owned
-# techs (prefix match on system name).
+# Scenario-level groups with one member per unit: an ``[N, T]`` array, or a
+# group of its sales (``technology_selling_prices``). Members are filtered to
+# the system's own units (prefix match on system name).
 _TECH_GROUPS = frozenset({
     "generation", "gen_status", "gen_startup",
     "capacity_factor", "operating_cost", "lcoe",
     "battery_capacity_factor", "battery_charge", "battery_discharge",
-    "battery_lcoe", "battery_soc",
+    "battery_lcoe", "battery_soc", "technology_selling_prices",
+})
+# Attributes of a year that are totals of the whole run
+_WHOLE_RUN_ATTRS = frozenset({
+    "total_cost", "total_generation", "total_demand", "renewable_penetration",
+    "co2_emissions", "load_shed", "transmission_losses",
 })
 # Special: root layout is ``[T, N]`` (legacy transpose bug — per-system
 # block was written as ``[N, T]``). The proxy emulates the per-system
@@ -694,8 +699,17 @@ class _SlicedScenarioView:
         self._sys = sys_name
 
     @property
-    def attrs(self):
-        return self._g.attrs
+    def attrs(self) -> dict:
+        """The year's attributes without the totals of the whole run, and
+        with the system's own renewable target where the run has one."""
+        attrs = {k: v for k, v in self._g.attrs.items() if k not in _WHOLE_RUN_ATTRS}
+        own = dict(zip(
+            (n.decode() if isinstance(n, bytes) else str(n)
+             for n in attrs.get("master_re_target_systems", ())),
+            attrs.get("master_re_target_by_system", ())))
+        if self._sys in own:
+            attrs["master_re_target"] = float(own[self._sys])
+        return attrs
 
     @property
     def name(self):
@@ -8028,6 +8042,9 @@ class SystemMetricsEvolutionChart(QWidget):
         # Renewable penetration — prefer the summary value if exposed
         # in the scenario's attrs, otherwise compute from generation.
         re_attr = sc.attrs.get("renewable_penetration")
+        if isinstance(sc, _SlicedScenarioView):
+            re_attr = _SyntheticSummary(
+                h5f, sc._nodes, sc._sys)._renewable_penetration_for(sc._g)
         if re_attr is not None:
             try:
                 out["re_pen"] = float(re_attr) * 100.0
@@ -8046,8 +8063,16 @@ class SystemMetricsEvolutionChart(QWidget):
             if tot_g > 0:
                 out["re_pen"] = re_g / tot_g * 100.0
 
-        # System LCOE: total_cost / total generation (rough proxy).
+        # System LCOE: total_cost / total generation (rough proxy). One
+        # system of a joint run: the operating cost of its own units, as in
+        # the dashboard (the penalties are only known for the whole run).
         total_cost = sc.attrs.get("total_cost")
+        if isinstance(sc, _SlicedScenarioView):
+            from esfex.visualization.panels.dashboard_loader import DashboardLoader
+            cost = DashboardLoader({}, {})._per_system_cost(
+                h5f, base_prefix, int(sc.attrs.get("year", sc_key.split("_")[1])))
+            if cost is not None:
+                total_cost = cost["total"] - cost["investment_cost"]
         total_gen_mwh = 0.0
         gen_data = _load_gen_data(sc)
         for name, arr in gen_data.items():
